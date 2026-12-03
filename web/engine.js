@@ -1,5 +1,5 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
-import { metadata, command, decoderOptions, preparedJob } from './compressor.js';
+import { metadata, command, decoderOptions, preparedJob, frameRate } from './compressor.js';
 export class BrowserCompressor {
   constructor(onLog, onProgress) { this.onLog = onLog; this.onProgress = onProgress; this.ffmpeg = null; this.cancelled = false; this.progressOffset = 0; this.progressScale = 1; }
   cancel() { this.cancelled = true; this.ffmpeg?.terminate(); this.ffmpeg = null; }
@@ -37,7 +37,7 @@ export class BrowserCompressor {
       const width = Math.max(2, Math.floor(Math.min(640, source.width) / 2) * 2);
       const prepared = await this.prepareInput(file, { inputCodec: source.videoCodec, codec: 'libx264', width, height: Math.max(2, Math.round(source.height * width / source.width / 2) * 2), fps: Math.min(30, source.fps), speed: 1, audio: source.audio, duration: source.duration });
       const f = await this.load(); const input = await this.mount(f, prepared.file);
-      const code = await f.exec(['-y', '-threads', '1', '-filter_threads', '1', ...decoderOptions(prepared.job.inputCodec), '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', `scale=${width}:-2,fps=${Math.min(30, source.fps)}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96000', '-movflags', '+faststart', 'preview.mp4']);
+      const code = await f.exec(['-y', '-threads', '1', '-filter_threads', '1', ...decoderOptions(prepared.job.inputCodec), '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', `scale=${width}:-2,fps=${frameRate(Math.min(30, source.fps))}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96000', '-movflags', '+faststart', 'preview.mp4']);
       if (code !== 0) throw new Error('Could not create a preview for this source format. See processing details.');
       return new Blob([await f.readFile('preview.mp4')], { type: 'video/mp4' });
     } finally { this.ffmpeg?.terminate(); this.ffmpeg = null; }

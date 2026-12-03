@@ -22,6 +22,22 @@ export function expression(text) {
   if (i !== input.length || !Number.isFinite(result)) throw new Error('Enter a finite, valid number.');
   return result;
 }
+// Keep encoder time bases small. Probe averages can be almost-integer floats;
+// passing those decimals to FFmpeg can create billion-scale H.264 timing fields.
+export function frameRate(value) {
+  if (!Number.isFinite(value) || value <= 0 || value > 1000) throw new Error('Invalid frame rate.');
+  const integer = Math.round(value);
+  if (integer > 0 && Math.abs(value - integer) < 0.0001) return String(integer);
+  let numerator = 1, denominator = 1, error = Infinity;
+  for (let d = 1; d <= 1001; d++) {
+    const n = Math.round(value * d);
+    if (!n) continue;
+    const difference = Math.abs(value - n / d);
+    if (difference < error) { numerator = n; denominator = d; error = difference; }
+    if (error < 1e-10) break;
+  }
+  return denominator === 1 ? String(numerator) : `${numerator}/${denominator}`;
+}
 export function metadata(data, size) {
   const video = data.streams?.find(s => s.codec_type === 'video' && !s.disposition?.attached_pic);
   const audio = data.streams?.find(s => s.codec_type === 'audio');
@@ -70,7 +86,7 @@ export function command(job, input, output = 'output.mp4', { intermediate = fals
   const crop = job.crop ? `crop=${job.crop.width}:${job.crop.height}:${job.crop.x}:${job.crop.y}:exact=1,` : '';
   // The requested dimensions define the display shape, including intentional
   // stretching. Do not let scale preserve the old shape via non-square pixels.
-  const videoFilter = `${crop}scale=${job.width}:${job.height},setsar=1,setpts=(PTS-STARTPTS)/${job.speed},fps=${job.fps}`;
+  const videoFilter = `${crop}scale=${job.width}:${job.height},setsar=1,setpts=(PTS-STARTPTS)/${job.speed},fps=${frameRate(job.fps)}`;
   if (edited) {
     const n = job.segments.length, graph = [];
     graph.push(`[0:v:0]split=${n}${job.segments.map((_, i) => `[vs${i}]`).join('')}`);

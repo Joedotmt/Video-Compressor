@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { expression, metadata, plan, command, tempo, preparedJob } from '../../web/compressor.js';
+import { expression, metadata, plan, command, tempo, preparedJob, frameRate } from '../../web/compressor.js';
 const source = { duration: 60, audio: true };
 const values = { target: '10', width: '1920/2', height: '1081/2', fps: '30', speed: '1', audioKbps: '128', audio: true, codec: 'libx264', preset: 'medium', tune: '' };
 test('safe arithmetic with precedence, unary signs and parentheses', () => {
@@ -59,4 +59,16 @@ test('AV1 bridge applies edits once and keeps final encoder settings and bitrate
   assert.equal(prepared.duration, 2); assert.equal(prepared.codec, job.codec);
   assert.ok(!final.includes('libaom-av1')); assert.ok(!final.includes('-filter_complex'));
   assert.equal(final[final.indexOf('-vf') + 1], 'scale=960:540,setsar=1,setpts=(PTS-STARTPTS)/1,fps=30');
+});
+
+test('encoder rates avoid huge time bases while retaining fractional rates', () => {
+  assert.equal(frameRate(1921499997 / 32025001), '60');
+  for (const n of [24000, 30000, 60000]) assert.equal(frameRate(n / 1001), `${n}/1001`);
+  assert.equal(frameRate(29.97), '2997/100');
+  assert.equal(frameRate(0.01), '1/100');
+  assert.equal(frameRate(12.5), '25/2');
+  for (const n of [0, -1, NaN, Infinity]) assert.throws(() => frameRate(n));
+  const job = plan({ ...values, fps: String(1921499997 / 32025001) }, source);
+  assert.match(command(job, 'input').join(' '), /fps=60(?: |$)/);
+  assert.match(command(job, 'input', 'bridge.mkv', { intermediate: true }).join(' '), /fps=60(?: |$)/);
 });
