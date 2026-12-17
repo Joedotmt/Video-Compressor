@@ -85,13 +85,16 @@ class Editor(QWidget):
         self.ratio.activated.connect(self.fit_ratio)
         self.scale_fields = [field("Output width", 78), field("Output height", 78)]
         for i, widget in enumerate(self.scale_fields):
+            widget.textEdited.connect(lambda text, index=i: self.scale_input(index, live=True))
             widget.editingFinished.connect(lambda index=i: self.scale_input(index))
+        self.scale_result = QLabel(objectName="muted")
+        self.scale_result.hide()
         self.lock = QCheckBox("Keep ratio")
         self.lock.toggled.connect(lambda checked: setattr(self.canvas, "locked", checked))
         x, y, w, h = self.crop_fields
         self.crop_strip = row("X", x, "Y", y, "W", w, "H", h, self.ratio,
                               button("Reset", self.reset_crop), name="strip", margin=4)
-        self.scale_strip = row("W", self.scale_fields[0], "H", self.scale_fields[1],
+        self.scale_strip = row("W", self.scale_fields[0], "H", self.scale_fields[1], self.scale_result,
                                self.lock, button("Reset", self.reset_scale), name="strip", margin=4)
         for strip in [self.crop_strip, self.scale_strip]:
             strip.setParent(self.canvas)
@@ -309,15 +312,21 @@ class Editor(QWidget):
     def reset_scale(self):
         self.resize_output(self.model.crop.w, self.model.crop.h)
 
-    def sync_size(self):
+    def sync_size(self, editing=None):
         self.clear_errors("Crop", self.crop_fields)
         self.clear_errors("Scale", self.scale_fields)
         self.update_ratio()
         c = self.model.crop
         for widget, value in zip(self.crop_fields + self.scale_fields, (c.x, c.y, c.w, c.h, *self.model.size)):
-            if widget.text() != str(value):
+            if widget is not editing and widget.text() != str(value):
                 widget.setText(str(value))
         w, h = self.model.size
+        if editing is None:
+            self.scale_base = (w, h)
+            self.scale_result.hide()
+        else:
+            self.scale_result.setText(f"= {w} × {h} px")
+            self.scale_result.show()
         self.mode_info.setText(f"  Output   {w} × {h}")
         self.canvas.refresh()
         self.size_changed.emit()
@@ -337,22 +346,28 @@ class Editor(QWidget):
         except ValueError as exc:
             self.invalid("Crop", self.crop_fields[i], exc)
 
-    def resize_output(self, w, h):
+    def resize_output(self, w, h, editing=None):
         before = self.canvas.crop_rect()
         self.model.resize(w, h)
         self.canvas.anchor_resize(before)
-        self.sync_size()
+        self.sync_size(editing)
 
-    def scale_input(self, i):
+    def scale_input(self, i, live=False):
+        field = self.scale_fields[i]
         try:
-            size = list(self.model.size)
-            value = expression(self.scale_fields[i].text())
+            # Always scale from the last committed pair. Intermediate rounded
+            # dimensions would otherwise change the locked ratio as you type.
+            size = list(self.scale_base)
+            value = expression(field.text())
             if self.lock.isChecked():
                 size[1 - i] *= value / size[i]
             size[i] = value
-            self.resize_output(*size)
+            self.resize_output(*size, editing=field if live else None)
         except ValueError as exc:
-            self.invalid("Scale", self.scale_fields[i], exc)
+            self.scale_result.hide()
+            self.canvas.refresh()
+            if not live:
+                self.invalid("Scale", field, exc)
 
     def boundary_input(self, i):
         if self.cuts.selected is None:

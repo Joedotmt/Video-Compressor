@@ -3,11 +3,11 @@ from pathlib import Path
 import tempfile
 import time
 
-from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QMimeDatabase, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer, QtSvg
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel,
-                               QMessageBox, QPlainTextEdit, QProgressBar, QStackedWidget,
+                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
                                QTabBar, QVBoxLayout, QWidget)
 
 from .devices import CODECS, RenderDevices
@@ -23,7 +23,8 @@ from .widgets import button, flexible_label, row
 
 TITLE = "Video Compressor"
 ICON = Path(__file__).resolve().parents[1] / "data/icons/io.github.Joedotmt.JoemtVideoCompressor.svg"
-VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mts *.m2ts *.ts *.wmv *.mpg *.mpeg *.flv *.ogv *.mxf);;All files (*)"
+VIDEO_SUFFIXES = ".mp4 .mkv .webm .mov .avi .m4v .mts .m2ts .ts .wmv .mpg .mpeg .flv .ogv .mxf".split()
+VIDEO_FILTER = "Videos (" + " ".join("*" + ext for ext in VIDEO_SUFFIXES) + ");;All files (*)"
 
 
 def application_icon():
@@ -38,12 +39,14 @@ def application_icon():
     return QIcon(pixmap)
 
 
-class DropZone(QFrame):
+class DropZone(QPushButton):
     def __init__(self, choose, icon):
         super().__init__(objectName="drop")
-        self.choose = choose
+        self.clicked.connect(choose)
+        self.setAccessibleName("Choose video")
+        self.setAccessibleDescription("Click to choose a file or drop a video anywhere in the window.")
+        self.setProperty("binding", "open")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(550, 265)
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignCenter)
         layout.setSpacing(12)
@@ -51,11 +54,37 @@ class DropZone(QFrame):
         logo.setPixmap(icon.pixmap(QSize(72, 72)))
         layout.addWidget(logo)
         layout.addWidget(QLabel("Drop a video here", objectName="title", alignment=Qt.AlignCenter))
-        layout.addWidget(button("Choose Video…", choose, binding="open"), alignment=Qt.AlignCenter)
+        layout.addWidget(QLabel("or click to choose a file", objectName="muted", alignment=Qt.AlignCenter))
+        for label in self.findChildren(QLabel):
+            label.setAttribute(Qt.WA_TransparentForMouseEvents)
 
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.choose()
+    def sizeHint(self):
+        return QSize(550, 265)
+
+
+class DropOverlay(QFrame):
+    def __init__(self, parent):
+        super().__init__(parent, objectName="dropOverlay")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        card = QFrame(objectName="dropMessage")
+        card.setMinimumWidth(300)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(30, 22, 30, 22)
+        logo = QLabel(alignment=Qt.AlignCenter)
+        logo.setPixmap(self.window().windowIcon().pixmap(QSize(64, 64)))
+        layout.addWidget(logo)
+        layout.addWidget(QLabel("Release to open video", objectName="title", alignment=Qt.AlignCenter))
+        self.filename = QLabel(alignment=Qt.AlignCenter, textFormat=Qt.PlainText)
+        layout.addWidget(self.filename)
+        QVBoxLayout(self).addWidget(card, alignment=Qt.AlignCenter)
+        self.hide()
+
+    def show_file(self, path):
+        self.setGeometry(self.parentWidget().rect())
+        width = min(520, self.width() - 100)
+        self.filename.setText(self.filename.fontMetrics().elidedText(path.name, Qt.ElideMiddle, width))
+        self.raise_()
+        self.show()
 
 
 class Window(FramedWindow):
@@ -85,6 +114,7 @@ class Window(FramedWindow):
         root = QWidget()
         root.setCursor(Qt.ArrowCursor)
         self.setCentralWidget(root)
+        self.drop_overlay = DropOverlay(root)
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -107,7 +137,8 @@ class Window(FramedWindow):
         self.pages.addWidget(self.settings)
         self.pages.addWidget(self.editor)
         empty = QWidget()
-        QVBoxLayout(empty).addWidget(DropZone(self.choose, self.windowIcon()), alignment=Qt.AlignCenter)
+        self.drop_zone = DropZone(self.choose, self.windowIcon())
+        QVBoxLayout(empty).addWidget(self.drop_zone, alignment=Qt.AlignCenter)
         self.pages.addWidget(empty)
         self.pages.setCurrentIndex(2)
         self.tabs.currentChanged.connect(self.select_tab)
@@ -122,6 +153,7 @@ class Window(FramedWindow):
         layout.addWidget(row(self.status, self.bar, self.reveal,
                              button("Processing Details", self.log_dialog.show),
                              button("Settings", self.show_settings, binding="settings"), name="footer"))
+        self.busy(None)
         self.editor.changed.connect(self.dirty)
         self.editor.size_changed.connect(self.settings.sync_size)
         self.editor.notice.connect(self.message)
@@ -196,26 +228,58 @@ class Window(FramedWindow):
             if name:
                 self.open_file(Path(name))
 
-    def dragEnterEvent(self, event):
-        if not self.task and any(url.isLocalFile() for url in event.mimeData().urls()):
-            event.acceptProposedAction()
-
-    def dropEvent(self, event):
+    def dropped_video(self, event):
+        if self.task or not event.possibleActions() & Qt.CopyAction:
+            return None
         for url in event.mimeData().urls():
             if url.isLocalFile():
-                event.acceptProposedAction()
-                self.open_file(Path(url.toLocalFile()))
-                break
+                path = Path(url.toLocalFile())
+                mime = QMimeDatabase().mimeTypeForFile(path.name, QMimeDatabase.MatchExtension)
+                if path.suffix.lower() in VIDEO_SUFFIXES or mime.name().startswith("video/"):
+                    return path
+        return None
+
+    def dragEnterEvent(self, event):
+        path = self.dropped_video(event)
+        if not path:
+            event.ignore()
+            return
+        self.drop_overlay.show_file(path)
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        if not self.task and event.possibleActions() & Qt.CopyAction:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self.drop_overlay.hide()
+        event.accept()
+
+    def dropEvent(self, event):
+        self.drop_overlay.hide()
+        path = self.dropped_video(event)
+        if path:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            self.open_file(path)
+        else:
+            event.ignore()
 
     def busy(self, task):
         self.task = task
         self.pages.setEnabled(not task)
         self.open_button.setEnabled(not task)
+        self.tabs.setVisible(self.path is not None)
         self.tabs.setEnabled(not task)
-        self.export_button.setVisible(not task)
+        self.export_button.setVisible(self.path is not None and not task)
+        self.header.divider.setVisible(bool(self.path or task))
         self.cancel.setVisible(bool(task))
         self.bar.setVisible(bool(task))
         if task:
+            self.drop_overlay.hide()
             self.timer.stop()
             self.editor.player.pause()
             self.editor.seek_timer.stop()

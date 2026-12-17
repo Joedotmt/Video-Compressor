@@ -11,8 +11,9 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import (QDesktopServices, QDragEnterEvent, QDragLeaveEvent,
+                           QDropEvent, QPainter, QPixmap)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPlainTextEdit, QPushButton
 
@@ -70,6 +71,28 @@ class TimelineTests(QtTests):
 
 
 class HeaderTests(QtTests):
+    def test_empty_window_and_clickable_drop_zone(self):
+        window = Window()
+        self.addCleanup(window.close)
+        window.show()
+        QTest.qWait(20)
+        self.assertFalse(window.tabs.isVisible())
+        self.assertFalse(window.export_button.isVisible())
+        self.assertFalse(window.header.divider.isVisible())
+        self.assertTrue(window.open_button.isVisible())
+        zone = window.drop_zone
+        self.assertFalse(zone.findChildren(QPushButton))
+        self.assertGreater(zone.height(), 200)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")) as choose:
+            for point in (QPoint(10, 10), zone.rect().center(), zone.rect().bottomRight() - QPoint(9, 9)):
+                self.assertIs(window.childAt(zone.mapTo(window, point)), zone)
+                QTest.mouseClick(zone, Qt.LeftButton, pos=point)
+            self.assertEqual(choose.call_count, 3)
+        window.busy("Reading video")
+        window.finished(None, "Unreadable file")
+        self.assertFalse(window.tabs.isVisible())
+        self.assertFalse(window.export_button.isVisible())
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop integration")
     def test_gnome_picker_uses_portal(self):
         with patch.dict(os.environ, XDG_CURRENT_DESKTOP="GNOME", QT_QPA_PLATFORMTHEME="gtk3"):
@@ -255,6 +278,102 @@ class DesktopTests(QtTests):
         self.assertEqual(restored.editor.bindings.label("mark_in"), "K")
         restored.close()
         restored.deleteLater()
+
+    def test_window_wide_drop_feedback_and_replacement(self):
+        w = self.w
+        self.assertTrue(w.tabs.isVisible())
+        self.assertTrue(w.export_button.isVisible())
+        mime = QMimeData()
+        header = QPointF(36, 25)
+
+        def enter(point, url):
+            mime.setUrls([url])
+            event = QDragEnterEvent(point, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            self.app.sendEvent(w, event)
+            return event.isAccepted()
+
+        self.assertFalse(enter(header, QUrl("https://example.com/movie.mp4")))
+        self.assertFalse(enter(header, QUrl.fromLocalFile(str(self.folder / "note.txt"))))
+        self.assertFalse(w.drop_overlay.isVisible())
+        url = QUrl.fromLocalFile(str(self.silent))
+        self.assertTrue(enter(header, url))
+        self.assertTrue(w.drop_overlay.isVisible())
+        self.assertEqual(w.drop_overlay.geometry(), w.centralWidget().rect())
+        self.assertEqual(w.drop_overlay.filename.text(), self.silent.name)
+        self.app.sendEvent(w, QDragLeaveEvent())
+        self.assertFalse(w.drop_overlay.isVisible())
+        self.assertEqual(w.path, self.source)
+        w.tabs.setCurrentIndex(0)
+        target = w.settings.target
+        self.assertFalse(target.acceptDrops())
+        pos = QPointF(target.mapTo(w, target.rect().center()))
+        self.assertTrue(enter(pos, url))
+        drop = QDropEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        self.app.sendEvent(w, drop)
+        self.assertTrue(drop.isAccepted())
+        self.assertFalse(w.drop_overlay.isVisible())
+        self.assertFalse(enter(header, url))
+        self.wait(lambda: w.task is None)
+        self.assertEqual(w.path, self.silent)
+
+    def test_live_scale_expressions_and_locked_ratio(self):
+        e = self.e
+        e.tool("Scale")
+        e.lock.setChecked(True)
+        width, height = e.scale_fields
+        width.setFocus()
+        width.selectAll()
+        QTest.keyClicks(width, "160/")
+        self.assertEqual(width.text(), "160/")
+        self.assertFalse(e.scale_result.isVisible())
+        QTest.keyClicks(width, "2")
+        self.assertEqual(width.text(), "160/2")
+        self.assertEqual(height.text(), "60")
+        self.assertEqual(e.model.size, (80, 60))
+        self.assertTrue(e.scale_result.isVisible())
+        self.assertIn("80 × 60", e.scale_result.text())
+        self.assertEqual(self.w.settings.width_input.text(), "80")
+        QTest.keyClick(width, Qt.Key_Return)
+        self.assertEqual(width.text(), "80")
+        self.assertFalse(e.scale_result.isVisible())
+        height.setFocus()
+        height.selectAll()
+        QTest.keyClicks(height, "3*20")
+        self.assertEqual(e.model.size, (80, 60))
+        QTest.keyClicks(height, "/0")
+        QTest.keyClick(height, Qt.Key_Return)
+        self.assertIsNone(self.w.validate())
+        self.assertEqual(height.text(), "3*20/0")
+
+    def test_compression_background_commits_and_advanced_disclosure(self):
+        self.w.tabs.setCurrentIndex(0)
+        s = self.w.settings
+        self.assertFalse(s.codec.isVisible())
+        self.assertTrue(s.advanced.isVisible())
+        self.assertEqual(s.advanced.arrowType(), Qt.RightArrow)
+        QTest.mouseClick(s.advanced, Qt.LeftButton)
+        self.assertTrue(s.codec.isVisible())
+        self.assertEqual(s.advanced.arrowType(), Qt.DownArrow)
+        for field, formula, result in [(s.target, "1+2", "3"), (s.width_input, "160/2", "80"),
+                                       (s.height_input, "60*2", "120"), (s.audio_kbps, "32*4", "128"),
+                                       (s.fps, "100/4", "25"), (s.speed, "1+1", "2")]:
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, formula)
+            QTest.mouseClick(s, Qt.LeftButton, pos=QPoint(5, 5))
+            self.assertEqual(field.text(), result)
+            self.assertFalse(field.hasFocus())
+        s.codec.setCurrentIndex(1)
+        QTest.mouseClick(s.advanced, Qt.LeftButton)
+        self.assertFalse(s.speed.isVisible())
+        job = self.w.validate()
+        self.assertEqual((job.size, job.speed, job.codec), ((80, 120), 2, "libx265"))
+        s.width_input.setFocus()
+        s.width_input.selectAll()
+        QTest.keyClicks(s.width_input, "160/0")
+        QTest.mouseClick(s.output, Qt.LeftButton)
+        self.assertEqual(s.width_input.text(), "160/0")
+        self.assertIsNone(self.w.validate())
 
     def test_shortcut_file_validation_cancel_and_external_edits(self):
         w = self.w

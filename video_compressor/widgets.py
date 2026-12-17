@@ -28,6 +28,8 @@ def button(text, action, tip="", *, binding=None):
 
 def field(name, width=92):
     widget = QLineEdit()
+    # Let video drops reach the window even when the pointer is over a field.
+    widget.setAcceptDrops(False)
     widget.setAccessibleName(name)
     widget.setFixedWidth(width)
     widget.setAlignment(Qt.AlignRight)
@@ -75,8 +77,11 @@ def apply_theme(app: QApplication):
         QFrame#bar, QFrame#panel {background:#222; border:1px solid #111;}
         QFrame#panel {border-radius:3px;}
         QFrame#strip {background:#222; border:1px solid #555; border-radius:4px;}
-        QFrame#drop {background:#222; border:2px dashed #555; border-radius:8px;}
-        QFrame#drop:hover {border-color:#5681ff;}
+        QPushButton#drop {background:#222; border:2px dashed #555; border-radius:8px;}
+        QPushButton#drop:hover, QPushButton#drop:focus {border-color:#5681ff;}
+        QPushButton#drop:pressed {background:#292e3c;}
+        QFrame#dropOverlay {background:rgba(17, 24, 44, 175); border:3px solid #5681ff;}
+        QFrame#dropMessage {background:#222; border:1px solid #5681ff; border-radius:8px;}
         QLabel#muted {color:#afafaf;}
         QLabel#title {font-size:18px; font-weight:600; color:#f2f2f2;}
         QLabel#heading {font-weight:600; color:#f2f2f2;}
@@ -84,6 +89,10 @@ def apply_theme(app: QApplication):
         QFrame#header {border-bottom:1px solid #111;}
         QFrame#footer {border-top:1px solid #111;}
         QFrame#divider {background:#444;}
+        QToolButton#advanced {color:#f2f2f2; font-weight:600; border:1px solid transparent;
+                              border-radius:3px; padding:3px; text-align:left;}
+        QToolButton#advanced:hover {background:#333;}
+        QToolButton#advanced:focus {border-color:#5681ff;}
         QTabBar::tab {color:#afafaf; background:#222; border:1px solid #111;
                       border-bottom:0; border-radius:0; padding:4px 12px;}
         QTabBar::tab:hover {color:#f2f2f2; background:#2c2c2c;}

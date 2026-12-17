@@ -25,10 +25,12 @@ The app uses the FFmpeg binary supplied by `imageio-ffmpeg` on supported platfor
 
 ## Editing and saving
 
-1. Drop a local file on the window or press **Ctrl+O**. Switch between **Compression** and **Trim & Crop** without losing edits.
+1. Drop a local video anywhere in the window, click the dotted area or press **Ctrl+O**. The tabs and **Export** appear once the video loads. Switch between **Compression** and **Trim & Crop** without losing edits.
 2. Press **I** and **O** to mark ranges, including while dragging the playhead. A leading Out starts at zero and a final In continues to the end. Repeating the same kind of mark moves that boundary. An opposite mark separates ranges. **B** splits at the playhead. Click a segment to select it, drag it to move it, or type exact In and Out times. **Keep** exports the marked ranges and **Remove** exports their complement.
-3. **V** crops, **S** scales, **H** pans and **Z** fits the preview. Hold Shift to scale proportionally. Viewing zoom is independent of the output dimensions. Times accept seconds or `HH:MM:SS.mmm`. Numeric settings accept arithmetic. Frame snapping uses the source's nominal frame rate, so frame stepping is approximate on variable-frame-rate footage.
+3. **V** crops, **S** scales, **H** pans and **Z** fits the preview. Hold Shift to scale proportionally. Scale previews expressions like `1920/2` as you type. Viewing zoom is independent of the output dimensions. Times accept seconds or `HH:MM:SS.mmm`. Frame snapping uses the source's nominal frame rate, so frame stepping is approximate on variable-frame-rate footage.
 4. Choose **Export…** or press **Ctrl+E** and select an MP4 destination. Encoding starts after the save dialog. It uses a temporary file in that folder and replaces the destination only on success. The source cannot be the destination. Target sizes are approximate.
+
+On the **Compression** tab, press Enter or click the background to commit an expression. Expand **Advanced options** to choose the codec, encoding preset, tune and playback speed.
 
 **Space** toggles playback. **,** and **.** step by frame. Use **+**, **−** and **\\** to zoom or fit the timeline. **Create preview** generates a temporary, lower-resolution copy with frequent keyframes for easier seeking. Preview volume and mute do not affect exported audio. Exports always use the original file.
 

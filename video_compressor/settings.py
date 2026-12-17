@@ -1,7 +1,7 @@
 """Compression controls sharing export geometry with the editor."""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QLabel,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from .encoder import AV1_PRESETS, PRESETS, TUNES, expression, plan
 from .model import timecode
@@ -13,6 +13,8 @@ class Settings(QWidget):
 
     def __init__(self, editor):
         super().__init__()
+        # A click on empty space commits the active field just like Tab or Enter.
+        self.setFocusPolicy(Qt.ClickFocus)
         self.editor = editor
         self.device = None
         self.size_error = ""
@@ -38,21 +40,20 @@ class Settings(QWidget):
         self.tune.currentIndexChanged.connect(lambda: self.changed.emit())
         for widget in [self.target, self.fps, self.speed, self.audio_kbps]:
             widget.textChanged.connect(lambda: self.changed.emit())
+            widget.editingFinished.connect(lambda field=widget: self.commit_number(field))
         for widget in [self.width_input, self.height_input]:
             widget.editingFinished.connect(self.apply_size)
         self.reset_advanced()
         grid = QGridLayout()
         grid.setSpacing(12)
         grid.addWidget(self.panel("Target size", self.reset_target, [
-            ("Approximate size", self.target, "MB"), ("Estimated video bitrate", self.bitrate, "")]), 0, 0)
+            ("Approximate size", self.target, "MB"), ("Estimated video bitrate", self.bitrate, "")]), 0, 1)
         grid.addWidget(self.panel("Audio", self.reset_audio, [
-            ("", self.audio, ""), ("Audio bitrate", self.audio_kbps, "kbps")]), 0, 1)
+            ("", self.audio, ""), ("Audio bitrate", self.audio_kbps, "kbps")]), 1, 1)
         grid.addWidget(self.panel("Video", self.reset_video, [
             ("Width", self.width_input, "px"), ("Height", self.height_input, "px"),
-            ("Frame rate", self.fps, "fps"), ("Output", self.output, "")]), 1, 0)
-        grid.addWidget(self.panel("Advanced options", self.reset_advanced, [
-            ("Codec", self.codec, ""), ("Encoding preset", self.preset, ""),
-            ("Tune for", self.tune, ""), ("Playback speed", self.speed, "×")]), 1, 1)
+            ("Frame rate", self.fps, "fps"), ("Output", self.output, "")]), 0, 0, 2, 1)
+        grid.addWidget(self.advanced_panel(), 2, 0, 1, 2)
         for i in range(2):
             grid.setColumnStretch(i, 1)
         content = QWidget()
@@ -63,10 +64,18 @@ class Settings(QWidget):
         form.addWidget(self.summary)
         form.addWidget(QLabel("Numeric fields accept arithmetic, including 1920/2 and 30000/1001.",
                               alignment=Qt.AlignCenter, objectName="muted"))
-        layout = QVBoxLayout(self)
-        layout.addStretch()
-        layout.addWidget(content, alignment=Qt.AlignHCenter)
-        layout.addStretch()
+        layout = QHBoxLayout(self)
+        layout.addWidget(content, alignment=Qt.AlignVCenter)
+
+    @staticmethod
+    def commit_number(field):
+        text = field.text()
+        if any(symbol in text for symbol in "+-*/()"):
+            try:
+                value = expression(text)
+            except ValueError:
+                return  # Keep invalid input visible for the existing validation message.
+            field.setText(f"{value:.12f}".rstrip("0").rstrip("."))
 
     @staticmethod
     def panel(title, reset, rows):
@@ -77,12 +86,46 @@ class Settings(QWidget):
         grid.addWidget(row(QLabel(title, objectName="heading"), None, button("Reset", reset),
                            name="head", margin=0), 0, 0, 1, 3)
         for i, (name, widget, unit) in enumerate(rows, 1):
+            grid.setRowStretch(i, 1)
             if name:
                 grid.addWidget(QLabel(name), i, 0)
             grid.addWidget(widget, i, 1, 1, 1 if unit else 2, Qt.AlignRight)
             if unit:
                 grid.addWidget(QLabel(unit, objectName="muted"), i, 2)
         grid.setColumnStretch(0, 1)
+        return panel
+
+    def advanced_panel(self):
+        panel = QFrame(objectName="panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(15, 8, 15, 8)
+        self.advanced = QToolButton(text="Advanced options", checkable=True, objectName="advanced")
+        self.advanced.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.advanced.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        reset = button("Reset", self.reset_advanced)
+        header = QHBoxLayout()
+        header.addWidget(self.advanced)
+        header.addWidget(reset)
+        layout.addLayout(header)
+        body = QWidget()
+        grid = QGridLayout(body)
+        grid.setContentsMargins(0, 4, 0, 8)
+        grid.setHorizontalSpacing(20)
+        grid.setVerticalSpacing(10)
+        for i, (name, widget) in enumerate([("Codec", self.codec), ("Encoding preset", self.preset),
+                                            ("Tune for", self.tune), ("Playback speed (×)", self.speed)]):
+            r, c = divmod(i, 2)
+            grid.addWidget(QLabel(name), r, 2 * c)
+            grid.addWidget(widget, r, 2 * c + 1, Qt.AlignRight)
+        layout.addWidget(body)
+
+        def expand(opened):
+            self.advanced.setArrowType(Qt.DownArrow if opened else Qt.RightArrow)
+            reset.setVisible(opened)
+            body.setVisible(opened)
+
+        self.advanced.toggled.connect(expand)
+        expand(False)
         return panel
 
     def encoder_options(self):
