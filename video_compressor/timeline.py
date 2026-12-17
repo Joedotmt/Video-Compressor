@@ -118,19 +118,26 @@ class Timeline(QWidget):
         font = p.font()
         font.setPointSizeF(max(8, font.pointSizeF() - 1))
         p.setFont(font)
-        gap = max(106, p.fontMetrics().horizontalAdvance("00:00:00.000") + 16)
+        metrics = p.fontMetrics()
+        gap = max(106, metrics.horizontalAdvance("00:00:00.000") + 16)
         target = gap / self.pps
         steps = sorted([n / self.source.fps for n in (1, 2, 5)] +
                        [.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600])
         step = next((s for s in steps if s >= target), math.ceil(target / 3600) * 3600)
         first = math.floor(self.offset / (step * self.pps))
         last = math.ceil((self.offset + self.viewport) / (step * self.pps))
+        next_left = -math.inf
         for i in range(first, last + 1):
             t = i * step
             x = round(self.gutter + t * self.pps - self.offset)
             p.setPen(QColor("#afafaf" if t <= self.source.duration else "#757575"))
-            p.drawText(x - (gap // 2 if i else 0), 0, gap, 19,
-                       Qt.AlignCenter if i else Qt.AlignVCenter, timecode(t))
+            # Zero extends entirely to the right of its tick. Keep subsequent
+            # labels centered unless they need extra clearance from a neighbor.
+            label = timecode(t)
+            width = metrics.horizontalAdvance(label)
+            left = max(next_left, x - width // 2 if i else x)
+            p.drawText(left, 0, width + 2, 19, Qt.AlignLeft | Qt.AlignVCenter, label)
+            next_left = left + width + 8
             for j in range(5):
                 tick = round(x + j * step * self.pps / 5)
                 p.drawLine(tick, 21 if not j else 25, tick, 28)

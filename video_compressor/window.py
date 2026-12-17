@@ -1,19 +1,18 @@
 """Desktop application and file lifecycle."""
 from pathlib import Path
-import sys
 import tempfile
 import time
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer, QtSvg
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel,
                                QMessageBox, QPlainTextEdit, QProgressBar, QStackedWidget,
                                QTabBar, QVBoxLayout, QWidget)
 
 from .editor import Editor
 from .encoder import command, preview_command
-from .header import HeaderBar, install_resize_grips
+from .header import FramedWindow, HeaderBar
 from .model import timecode
 from .process import MediaProcess
 from .settings import Settings
@@ -56,12 +55,9 @@ class DropZone(QFrame):
             self.choose()
 
 
-class Window(QMainWindow):
+class Window(FramedWindow):
     def __init__(self):
         super().__init__()
-        if sys.platform.startswith("linux"):
-            self.setWindowFlag(Qt.FramelessWindowHint)
-        self.setWindowTitle(TITLE)
         self.setWindowIcon(application_icon())
         self.resize(1150, 795)
         self.setAcceptDrops(True)
@@ -84,6 +80,7 @@ class Window(QMainWindow):
         QVBoxLayout(self.log_dialog).addWidget(self.logs)
         self.runner.log.connect(self.logs.appendPlainText)
         root = QWidget()
+        root.setCursor(Qt.ArrowCursor)
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -100,8 +97,7 @@ class Window(QMainWindow):
         self.cancel = button("Cancel", lambda: self.runner.cancel())
         self.cancel.hide()
         self.header = HeaderBar(self, self.tabs, self.open_button, self.export_button, self.cancel)
-        self.header.filename.setText(TITLE)
-        self.setMenuWidget(self.header)
+        layout.addWidget(self.header)
         self.pages = QStackedWidget()
         self.editor = Editor()
         self.settings = Settings(self.editor)
@@ -122,7 +118,7 @@ class Window(QMainWindow):
         self.reveal.hide()
         layout.addWidget(row(self.status, self.bar, self.reveal,
                              button("Processing Details", self.log_dialog.show),
-                             button("Keyboard Shortcuts", self.shortcuts)))
+                             button("Keyboard Shortcuts", self.shortcuts), name="footer"))
         self.editor.changed.connect(self.dirty)
         self.editor.size_changed.connect(self.settings.sync_size)
         self.editor.notice.connect(self.message)
@@ -131,8 +127,6 @@ class Window(QMainWindow):
         QShortcut("Ctrl+O", self, activated=self.choose)
         QShortcut("Ctrl+E", self, activated=self.export)
         QShortcut("F1", self, activated=self.shortcuts)
-        if self.header.custom_frame:
-            install_resize_grips(self)
         self.resize(min(self.width(), self.screen().availableGeometry().width()),
                     min(self.height(), self.screen().availableGeometry().height() - 50))
 
@@ -289,7 +283,7 @@ class Window(QMainWindow):
                 self.editor.proxy.setText("Create preview")
                 self.editor.proxy.setToolTip("Create a temporary copy with frequent keyframes.")
             self.settings.load()
-            self.setWindowTitle(f"{self.path.name} — {TITLE}")
+            self.setWindowTitle(self.path.name)
             self.header.filename.setText(self.path.name)
             self.header.filename.setToolTip(str(self.path))
             self.header.fileinfo.setText(

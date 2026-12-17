@@ -1,8 +1,8 @@
-"""Client-side header and compositor-managed move/resize on Linux."""
+"""Shared Qt window frame with an integrated workspace header."""
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QSizePolicy, QVBoxLayout, QWidget)
+                               QMainWindow, QSizePolicy, QVBoxLayout)
 
 from .widgets import button
 
@@ -45,45 +45,47 @@ def window_icon(action):
 class HeaderBar(QFrame):
     def __init__(self, window, tabs, choose, export, cancel):
         super().__init__(window, objectName="header")
-        self.custom_frame = bool(window.windowFlags() & Qt.FramelessWindowHint)
         self.press = None
+        self.drag_offset = None
         self.filename = ElidedLabel(Qt.ElideMiddle)
         self.filename.setObjectName("heading")
         self.fileinfo = ElidedLabel(Qt.ElideRight)
         self.fileinfo.setObjectName("muted")
         self.fileinfo.hide()
-        self.setMinimumHeight(50)
+        self.setMinimumHeight(40)
         details = QVBoxLayout()
         details.setSpacing(0)
         details.addWidget(self.filename)
         details.addWidget(self.fileinfo)
         left = QHBoxLayout()
+        left.setContentsMargins(0, 4, 0, 4)
         left.setSpacing(12)
         left.addWidget(choose)
         left.addLayout(details, 1)
         right = QHBoxLayout()
-        right.setSpacing(8)
+        right.setContentsMargins(0, 4, 0, 4)
+        right.setSpacing(4)
         right.addStretch()
         right.addWidget(export)
         right.addWidget(cancel)
-        if self.custom_frame:
-            right.addSpacing(6)
-            divider = QFrame(objectName="divider")
-            divider.setFixedSize(1, 24)
-            right.addWidget(divider)
-            right.addSpacing(4)
-            self.minimize = self.control("Minimize", window.showMinimized)
-            self.maximize = self.control("Maximize", self.toggle_maximized)
-            self.close_button = self.control("Close", window.close)
-            for control in (self.minimize, self.maximize, self.close_button):
-                right.addWidget(control)
-            window.installEventFilter(self)
+        divider = QFrame(objectName="divider")
+        divider.setFixedSize(1, 20)
+        right.addSpacing(4)
+        right.addWidget(divider)
+        right.addSpacing(4)
+        self.minimize = self.control("Minimize", window.showMinimized)
+        self.maximize = self.control("Maximize", self.toggle_maximized)
+        self.close_button = self.control("Close", window.close)
+        for control in (self.minimize, self.maximize, self.close_button):
+            right.addWidget(control)
+        window.installEventFilter(self)
 
         grid = QGridLayout(self)
-        grid.setContentsMargins(12, 8, 12, 8)
+        grid.setContentsMargins(10, 0, 8, 0)
+        grid.setRowStretch(0, 1)
         grid.setHorizontalSpacing(12)
         grid.addLayout(left, 0, 0)
-        grid.addWidget(tabs, 0, 1)
+        grid.addWidget(tabs, 0, 1, Qt.AlignBottom)
         grid.addLayout(right, 0, 2)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(2, 1)
@@ -93,7 +95,7 @@ class HeaderBar(QFrame):
         widget = button("", callback, action)
         widget.setObjectName("windowControl")
         widget.setAccessibleName(action)
-        widget.setFixedSize(26, 26)
+        widget.setFixedSize(30, 26)
         widget.setIcon(window_icon(action))
         return widget
 
@@ -113,7 +115,7 @@ class HeaderBar(QFrame):
         return False
 
     def mousePressEvent(self, event):
-        if self.custom_frame and event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton:
             self.press = event.position()
         else:
             super().mousePressEvent(event)
@@ -121,53 +123,114 @@ class HeaderBar(QFrame):
     def mouseMoveEvent(self, event):
         if self.press is not None and event.buttons() & Qt.LeftButton:
             if (event.position() - self.press).manhattanLength() >= QApplication.startDragDistance():
+                if not self.window().windowHandle().startSystemMove() and not self.window().isMaximized():
+                    self.drag_offset = self.mapTo(self.window(), self.press)
                 self.press = None
-                self.window().windowHandle().startSystemMove()
+        if self.drag_offset is not None and event.buttons() & Qt.LeftButton:
+            self.window().move((event.globalPosition() - self.drag_offset).toPoint())
 
     def mouseReleaseEvent(self, event):
-        self.press = None
+        self.press = self.drag_offset = None
 
     def mouseDoubleClickEvent(self, event):
-        if self.custom_frame and event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton:
             self.press = None
             self.toggle_maximized()
         else:
             super().mouseDoubleClickEvent(event)
 
 
-class ResizeGrip(QWidget):
-    """Thin input areas over the outside edges, independent of the child layouts."""
-    def __init__(self, window, edge, cursor):
-        super().__init__(window)
-        self.edge = edge
-        self.setCursor(cursor)
-        window.installEventFilter(self)
+class FramedWindow(QMainWindow):
+    """Paint only the outer frame. Video playback never passes through a blur effect."""
+    INSET = 13
+    RADIUS = 9
 
-    def eventFilter(self, window, event):
-        if event.type() in (QEvent.Resize, QEvent.WindowStateChange, QEvent.Show):
-            self.setVisible(not (window.isMaximized() or window.isFullScreen()))
-            side = self.edge & (Qt.LeftEdge | Qt.RightEdge)
-            end = self.edge & (Qt.TopEdge | Qt.BottomEdge)
-            thickness = 9 if side and end else 5
-            w, h = window.width(), window.height()
-            x = w - thickness if side == Qt.RightEdge else 0 if side else 9
-            y = h - thickness if end == Qt.BottomEdge else 0 if end else 9
-            self.setGeometry(x, y, thickness if side else w - 18, thickness if end else h - 18)
-            self.raise_()
-        return False
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setMouseTracking(True)
+        self.update_frame()
+
+    def update_frame(self):
+        inset = 0 if self.isMaximized() or self.isFullScreen() else self.INSET
+        self.setContentsMargins(inset, inset, inset, inset)
+        self.unsetCursor()
+        self.resize_edge = Qt.Edge(0)
+        self.update()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self.update_frame()
+
+    def paintEvent(self, event):
+        face = self.contentsRect()
+        with QPainter(self) as painter:
+            if not self.contentsMargins().left() or face.adjusted(10, 10, -10, -10).contains(event.rect()):
+                painter.fillRect(event.rect(), QColor("#222222"))
+                return
+            painter.setRenderHint(QPainter.Antialiasing)
+            border = QRectF(face).adjusted(-.5, -.5, .5, .5)
+            shadow = border.translated(0, 2)
+            painter.setBrush(QColor(0, 0, 0, 100))
+            for i, alpha in enumerate((90, 75, 58, 44, 32, 22, 14, 8, 4, 2), 1):
+                painter.setPen(QColor(0, 0, 0, alpha))
+                painter.drawRoundedRect(shadow.adjusted(-i, -i, i, i), self.RADIUS + i, self.RADIUS + i)
+                painter.setBrush(Qt.NoBrush)
+            painter.setPen(QColor("#585858"))
+            painter.setBrush(QColor("#222222"))
+            painter.drawRoundedRect(border, self.RADIUS, self.RADIUS)
+
+    def edges_at(self, pos):
+        area = self.contentsRect()
+        edges = Qt.Edge(0)
+        if not area.contains(pos) and self.contentsMargins().left():
+            if pos.x() < area.left() + 5:
+                edges |= Qt.LeftEdge
+            elif pos.x() > area.right() - 5:
+                edges |= Qt.RightEdge
+            if pos.y() < area.top() + 5:
+                edges |= Qt.TopEdge
+            elif pos.y() > area.bottom() - 5:
+                edges |= Qt.BottomEdge
+        return edges
+
+    def mouseMoveEvent(self, event):
+        if self.resize_edge and event.buttons() & Qt.LeftButton:
+            delta = event.globalPosition().toPoint() - self.resize_start
+            rect = self.resize_rect
+            dx = min(delta.x(), rect.width() - self.minimumWidth())
+            dy = min(delta.y(), rect.height() - self.minimumHeight())
+            self.setGeometry(rect.adjusted(
+                dx if self.resize_edge & Qt.LeftEdge else 0,
+                dy if self.resize_edge & Qt.TopEdge else 0,
+                delta.x() if self.resize_edge & Qt.RightEdge else 0,
+                delta.y() if self.resize_edge & Qt.BottomEdge else 0))
+            return
+        edge = self.edges_at(event.position().toPoint())
+        if edge in (Qt.TopEdge, Qt.BottomEdge):
+            self.setCursor(Qt.SizeVerCursor)
+        elif edge in (Qt.LeftEdge, Qt.RightEdge):
+            self.setCursor(Qt.SizeHorCursor)
+        elif edge in (Qt.TopEdge | Qt.LeftEdge, Qt.BottomEdge | Qt.RightEdge):
+            self.setCursor(Qt.SizeFDiagCursor)
+        elif edge:
+            self.setCursor(Qt.SizeBDiagCursor)
+        else:
+            self.unsetCursor()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.window().windowHandle().startSystemResize(self.edge)
+        edge = self.edges_at(event.position().toPoint())
+        if edge and event.button() == Qt.LeftButton:
+            # Some Qt backends cannot initiate interactive window resizing.
+            if not self.windowHandle().startSystemResize(edge):
+                self.resize_edge = edge
+                self.resize_start = event.globalPosition().toPoint()
+                self.resize_rect = self.geometry()
+        else:
+            super().mousePressEvent(event)
 
-
-def install_resize_grips(window):
-    for edge, cursor in (
-        (Qt.TopEdge, Qt.SizeVerCursor), (Qt.BottomEdge, Qt.SizeVerCursor),
-        (Qt.LeftEdge, Qt.SizeHorCursor), (Qt.RightEdge, Qt.SizeHorCursor),
-        (Qt.TopEdge | Qt.LeftEdge, Qt.SizeFDiagCursor),
-        (Qt.BottomEdge | Qt.RightEdge, Qt.SizeFDiagCursor),
-        (Qt.TopEdge | Qt.RightEdge, Qt.SizeBDiagCursor),
-        (Qt.BottomEdge | Qt.LeftEdge, Qt.SizeBDiagCursor),
-    ):
-        ResizeGrip(window, edge, cursor)
+    def mouseReleaseEvent(self, event):
+        self.resize_edge = Qt.Edge(0)
+        super().mouseReleaseEvent(event)

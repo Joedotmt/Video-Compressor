@@ -78,18 +78,20 @@ def apply_theme(app: QApplication):
         QLabel#muted {color:#afafaf;}
         QLabel#title {font-size:18px; font-weight:600; color:#f2f2f2;}
         QLabel#heading {font-weight:600; color:#f2f2f2;}
-        QFrame#header {background:#292929; border-bottom:1px solid #111;}
-        QFrame#divider {background:#515151;}
-        QTabBar {background:#1e1e1e; border-radius:9px; padding:3px;}
-        QTabBar::tab {color:#bfbfbf; padding:7px 17px; min-width:90px; border-radius:7px;}
-        QTabBar::tab:hover {background:#353535; color:#f2f2f2;}
-        QTabBar::tab:selected {background:#484848; color:#fff; font-weight:600;}
-        QTabBar::tab:disabled {color:#929292;}
-        QFrame#header QPushButton {border:none; border-radius:8px; padding:6px 13px; font-weight:600;}
-        QFrame#header QPushButton#windowControl {border-radius:13px; padding:0; background:#414141;}
-        QFrame#header QPushButton#windowControl:hover {background:#575757;}
-        QFrame#header QPushButton#windowControl:pressed {background:#666;}
-        QFrame#header QPushButton:focus {border:1px solid #779bff;}
+        QStackedWidget {background:#1b1b1b;}
+        QFrame#header {border-bottom:1px solid #111;}
+        QFrame#footer {border-top:1px solid #111;}
+        QFrame#divider {background:#444;}
+        QTabBar::tab {color:#afafaf; background:#222; border:1px solid #111;
+                      border-bottom:0; border-radius:0; padding:4px 12px;}
+        QTabBar::tab:hover {color:#f2f2f2; background:#2c2c2c;}
+        QTabBar::tab:selected {color:#f2f2f2; background:#2c2c2c;
+                               border-top:2px solid #5681ff; padding-top:3px;}
+        QTabBar::tab:disabled {color:#828282;}
+        QPushButton#windowControl {background:transparent; border-color:transparent; padding:0;}
+        QPushButton#windowControl:hover {background:#444;}
+        QPushButton#windowControl:pressed {background:#323232;}
+        QPushButton#windowControl:focus {border-color:#5681ff;}
         QPushButton, QLineEdit, QComboBox {background:#393939; border:1px solid #444;
                       border-radius:3px; min-height:20px; padding:2px 9px;}
         QPushButton:hover {background:#444;}

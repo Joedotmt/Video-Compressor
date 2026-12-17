@@ -12,13 +12,14 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit
 
 from video_compressor.__main__ import configure_file_picker
 from video_compressor.encoder import command, ffmpeg
-from video_compressor.header import ResizeGrip
-from video_compressor.model import Crop, Segment
+from video_compressor.model import Crop, Cuts, Segment, Source
+from video_compressor.timeline import Timeline
 from video_compressor.widgets import apply_theme
 from video_compressor.window import Window
 
@@ -39,12 +40,60 @@ class QtTests(unittest.TestCase):
         apply_theme(cls.app)
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop integration")
+class TimelineTests(QtTests):
+    def test_ruler_labels_clear_the_zero_timestamp(self):
+        timeline = Timeline()
+        source = Source(1920, 1080, 30, 36, 2, 128, "h264")
+        timeline.reset(source, Cuts(source.frames))
+        timeline.resize(924, 112)
+        surface = QPixmap(timeline.size())
+        for size, zoom, offset in [(11, 1, 0), (14, 2, 0), (11, 5, 24), (12, 8, 400)]:
+            with self.subTest(size=size, zoom=zoom, offset=offset), QPainter(surface) as painter:
+                font = painter.font()
+                font.setPointSize(size)
+                painter.setFont(font)
+                timeline.zoom_to(zoom, 0, 0)
+                timeline.pan(offset)
+                with patch.object(painter, "drawText") as draw:
+                    timeline._ruler(painter)
+                labels = [call.args for call in draw.call_args_list]
+                self.assertGreater(len(labels), 1)
+                if offset == 0:
+                    self.assertEqual(labels[0][-1], "00:00:00.000")
+                    self.assertEqual(labels[0][0], timeline.gutter)
+                bounds = [painter.boundingRect(*args) for args in labels]
+                for left, right in zip(bounds, bounds[1:]):
+                    self.assertGreaterEqual(right.left() - left.right(), 6)
+
+
 class HeaderTests(QtTests):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop integration")
     def test_gnome_picker_uses_portal(self):
         with patch.dict(os.environ, XDG_CURRENT_DESKTOP="GNOME", QT_QPA_PLATFORMTHEME="gtk3"):
             configure_file_picker()
             self.assertEqual(os.environ["QT_QPA_PLATFORMTHEME"], "xdgdesktopportal")
+
+    def test_move_and_resize_when_system_actions_are_unavailable(self):
+        window = Window()
+        self.addCleanup(window.close)
+        window.resize(900, 680)
+        window.show()
+        QTest.qWait(20)
+        handle = window.windowHandle()
+        origin = window.pos()
+        with patch.object(handle, "startSystemMove", return_value=False):
+            QTest.mousePress(window.header, Qt.LeftButton, pos=QPoint(160, 10))
+            QTest.mouseMove(window.header, QPoint(190, 25))
+            QTest.mouseRelease(window.header, Qt.LeftButton)
+            self.assertEqual(window.pos(), origin + QPoint(30, 15))
+        with patch.object(handle, "startSystemResize", return_value=False):
+            size = window.size()
+            start = QPoint(size.width() - 4, size.height() - 4)
+            QTest.mousePress(window, Qt.LeftButton, pos=start)
+            QTest.mouseMove(window, start - QPoint(20, 15))
+            QTest.mouseRelease(window, Qt.LeftButton)
+            self.assertEqual(window.width(), size.width() - 20)
+            self.assertEqual(window.height(), size.height() - 15)
 
     def test_header_controls_and_resize(self):
         window = Window()
@@ -52,7 +101,8 @@ class HeaderTests(QtTests):
         window.show()
         QTest.qWait(20)
         header = window.header
-        self.assertTrue(window.windowFlags() & Qt.FramelessWindowHint)
+        self.assertEqual(header.filename.text(), "")
+        self.assertNotIn("Video Compressor", window.windowTitle())
         self.assertEqual(header.y(), 0)
         for widget in [window.tabs, window.open_button, window.export_button]:
             self.assertTrue(header.isAncestorOf(widget))
@@ -62,22 +112,35 @@ class HeaderTests(QtTests):
             QTest.mouseMove(header.filename, QPoint(45, 6))
             QTest.mouseRelease(header.filename, Qt.LeftButton, pos=QPoint(45, 6))
             move.assert_called_once()
-        grips = window.findChildren(ResizeGrip)
-        self.assertEqual(len(grips), 8)
+        # The same transparent margin that carries the shadow provides resize targets.
+        rect = window.contentsRect()
+        self.assertGreater(rect.left(), 0)
+        x, y = rect.center().x(), rect.center().y()
         with patch.object(handle, "startSystemResize") as resize:
-            for grip in grips:
-                self.assertTrue(grip.isVisible())
-                QTest.mouseClick(grip, Qt.LeftButton)
-                resize.assert_called_with(grip.edge)
+            for px, side in [(2, Qt.LeftEdge), (x, Qt.Edge(0)), (window.width() - 2, Qt.RightEdge)]:
+                for py, end in [(2, Qt.TopEdge), (y, Qt.Edge(0)), (window.height() - 2, Qt.BottomEdge)]:
+                    if side or end:
+                        QTest.mouseClick(window, Qt.LeftButton, pos=QPoint(px, py))
+                        resize.assert_called_with(side | end)
+        frame = window.grab().toImage()
+
+        def alpha(x, y):
+            scale = frame.devicePixelRatio()
+            return frame.pixelColor(round(x * scale), round(y * scale)).alpha()
+
+        self.assertLess(alpha(rect.left(), rect.top()), 255)
+        self.assertEqual(alpha(rect.left() - 1, y), 255)
+        self.assertTrue(0 < alpha(x, rect.bottom() + 5) < alpha(x, rect.bottom() + 2) < 255)
         QTest.mouseDClick(header.filename, Qt.LeftButton)
         self.app.processEvents()
         self.assertTrue(window.isMaximized())
-        self.assertFalse(any(grip.isVisible() for grip in grips))
+        self.assertEqual(window.contentsRect(), window.rect())
+        self.assertFalse(window.edges_at(QPoint(2, 2)))
         self.assertEqual(header.maximize.accessibleName(), "Restore")
         header.maximize.click()
         self.app.processEvents()
         self.assertFalse(window.isMaximized())
-        self.assertTrue(all(grip.isVisible() for grip in grips))
+        self.assertEqual(window.contentsRect().left(), rect.left())
         header.minimize.click()
         self.assertTrue(window.isMinimized())
         window.showNormal()
@@ -117,6 +180,8 @@ class DesktopTests(QtTests):
         self.wait(lambda: self.w.task is None)
         self.e = self.w.editor
         self.assertEqual(self.w.path, self.source)
+        self.assertEqual(self.w.windowTitle(), self.source.name)
+        self.assertEqual(self.w.header.filename.text(), self.source.name)
         self.wait(lambda: self.e.canvas.frame.isValid())
 
     def tearDown(self):
