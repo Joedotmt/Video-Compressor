@@ -1,8 +1,8 @@
 """Shared Qt window frame with an integrated workspace header."""
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QMainWindow, QSizePolicy, QVBoxLayout)
+                               QMainWindow, QSizePolicy, QVBoxLayout, QWidget)
 
 from .widgets import button
 
@@ -144,12 +144,18 @@ class FramedWindow(QMainWindow):
     """Paint only the outer frame. Video playback never passes through a blur effect."""
     INSET = 13
     RADIUS = 9
+    RESIZE_INSIDE = 6
+    CORNER = 20
 
     def __init__(self):
         super().__init__()
         self.setWindowFlag(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setMouseTracking(True)
+        # A transparent rim passes mouse events to the window even where the
+        # header, preview or footer would normally receive them first.
+        self.rim = QWidget(self)
+        self.rim.setMouseTracking(True)
         self.update_frame()
 
     def update_frame(self):
@@ -157,7 +163,23 @@ class FramedWindow(QMainWindow):
         self.setContentsMargins(inset, inset, inset, inset)
         self.unsetCursor()
         self.resize_edge = Qt.Edge(0)
+        self.update_rim()
         self.update()
+
+    def update_rim(self):
+        if not self.contentsMargins().left():
+            self.rim.hide()
+            return
+        n = self.RESIZE_INSIDE
+        self.interior = self.contentsRect().adjusted(n, n, -n, -n)
+        self.rim.setGeometry(self.rect())
+        self.rim.setMask(QRegion(self.rect()).subtracted(QRegion(self.interior)))
+        self.rim.raise_()
+        self.rim.show()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_rim()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -185,14 +207,14 @@ class FramedWindow(QMainWindow):
     def edges_at(self, pos):
         area = self.contentsRect()
         edges = Qt.Edge(0)
-        if not area.contains(pos) and self.contentsMargins().left():
-            if pos.x() < area.left() + 5:
+        if self.contentsMargins().left() and not self.interior.contains(pos):
+            if pos.x() < area.left() + self.CORNER:
                 edges |= Qt.LeftEdge
-            elif pos.x() > area.right() - 5:
+            elif pos.x() > area.right() - self.CORNER:
                 edges |= Qt.RightEdge
-            if pos.y() < area.top() + 5:
+            if pos.y() < area.top() + self.CORNER:
                 edges |= Qt.TopEdge
-            elif pos.y() > area.bottom() - 5:
+            elif pos.y() > area.bottom() - self.CORNER:
                 edges |= Qt.BottomEdge
         return edges
 

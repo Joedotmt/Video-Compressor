@@ -1,9 +1,8 @@
 """Application settings, separate from the current video's compression options."""
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QFontDatabase
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHeaderView, QLabel,
-                               QPlainTextEdit, QStackedWidget, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout)
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from .devices import CODECS
 from .shortcuts import ACTIONS, DEFAULT_TEXT, Bindings, read_shortcuts, save_shortcuts
@@ -41,10 +40,10 @@ class Preferences(QDialog):
         if not devices.scanned:
             devices.refresh()
 
-        self.toggle = button("Open shortcuts.txt", self.toggle_editor, str(path))
+        self.open_file = button("Open shortcuts.txt", self.open_shortcuts, str(path))
         layout.addWidget(row(QLabel("Keyboard shortcuts", objectName="heading"), None,
-                             self.toggle, name="head", margin=0))
-        self.pages = QStackedWidget()
+                             button("Reload", self.reload, "Read shortcuts.txt again"),
+                             self.open_file, name="head", margin=0))
         self.reference = QTreeWidget()
         self.reference.setAccessibleName("Keyboard shortcuts")
         self.reference.setStyleSheet("QTreeWidget::item {padding: 3px 8px;}")
@@ -54,18 +53,7 @@ class Preferences(QDialog):
         self.reference.header().setStretchLastSection(False)
         self.reference.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.reference.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.pages.addWidget(self.reference)
-        self.text = QPlainTextEdit()
-        self.text.setAccessibleName("shortcuts.txt")
-        self.text.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
-        self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.pages.addWidget(self.text)
-        layout.addWidget(self.pages, 1)
-        self.tools = row(button("Open externally", self.external, str(path)),
-                         button("Reload", lambda: self.reload(True), "Discard edits and read shortcuts.txt again"),
-                         None, button("Restore defaults", lambda: self.text.setPlainText(DEFAULT_TEXT)),
-                         name="tools", margin=0)
-        layout.addWidget(self.tools)
+        layout.addWidget(self.reference, 1)
         self.help = QLabel("Alt+wheel zooms the timeline. Wheel pans it or zooms the preview. "
                            "Middle-drag pans either view. Shift-drag scales proportionally. "
                            "Time fields accept seconds or HH:MM:SS.mmm.", wordWrap=True, objectName="muted")
@@ -77,7 +65,8 @@ class Preferences(QDialog):
         save = button("Save", self.accept)
         save.setObjectName("primary")
         save.setDefault(True)
-        layout.addWidget(row(None, button("Cancel", self.reject), save, name="actions", margin=0))
+        layout.addWidget(row(button("Restore default shortcuts", self.restore_defaults), None,
+                             button("Cancel", self.reject), save, name="actions", margin=0))
         self.reload()
 
     def populate_devices(self):
@@ -112,27 +101,27 @@ class Preferences(QDialog):
             hint = "H.264 · H.265 · AV1    —    Select a GPU above to use hardware encoding for exports."
         self.hint.setText(hint)
 
-    def show_editor(self, editing):
-        self.pages.setCurrentIndex(int(editing))
-        self.toggle.setText("View shortcuts" if editing else "Open shortcuts.txt")
-        self.tools.setVisible(editing)
-        self.help.setVisible(not editing)
-        if editing:
-            self.text.setFocus()
+    def warn(self, message):
+        self.warning.setText(message)
+        self.warning.show()
 
-    def reload(self, editing=False):
+    def reload(self):
+        self.reset_pending = False
+        self.original = None
         try:
             self.original = read_shortcuts(self.path)
-        except (OSError, UnicodeError) as exc:
-            self.warning.setText(str(exc))
-            self.warning.show()
-            self.original = None
-            self.toggle.setEnabled(False)
-            self.show_editor(False)
+            preview = Bindings(self.original)
+        except (OSError, ValueError) as exc:
+            self.warn(str(exc))
             self.populate_reference(self.bindings)
-            return
-        self.text.setPlainText(self.original)
-        self.show_editor(not self.validate_text() or editing)
+        else:
+            self.warning.hide()
+            self.populate_reference(preview)
+
+    def restore_defaults(self):
+        self.reset_pending = True
+        self.populate_reference(Bindings())
+        self.warn("Save will replace shortcuts.txt with the defaults. Click Reload to undo.")
 
     def populate_reference(self, bindings):
         self.reference.clear()
@@ -141,57 +130,27 @@ class Preferences(QDialog):
             item.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
             self.reference.addTopLevelItem(item)
 
-    def validate_text(self):
+    def open_shortcuts(self):
         try:
-            bindings = Bindings(self.text.toPlainText())
-        except ValueError as exc:
-            self.warning.setText(str(exc))
-            self.warning.show()
-            return None
-        self.warning.hide()
-        self.populate_reference(bindings)
-        return bindings
-
-    def toggle_editor(self):
-        if self.pages.currentIndex():
-            if self.validate_text():
-                self.show_editor(False)
-        else:
-            try:
-                if not self.path.exists():
-                    save_shortcuts(self.path, self.original)
-            except OSError as exc:
-                self.warning.setText(str(exc))
-                self.warning.show()
-                return
-            self.show_editor(True)
-
-    def external(self):
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path))):
-            self.warning.setText(f"Could not open {self.path}")
-            self.warning.show()
+            if not self.path.exists():
+                save_shortcuts(self.path, DEFAULT_TEXT)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path))):
+                self.warn(f"Could not open {self.path}")
+        except OSError as exc:
+            self.warn(str(exc))
 
     def accept(self):
         try:
             if self.original is not None:
                 disk = read_shortcuts(self.path)
-                text = self.text.toPlainText()
-                if disk != self.original:
-                    if text not in (self.original, disk):
-                        raise ValueError("The file changed on disk. Reload it before saving your edits.")
-                    self.text.setPlainText(disk)
-                    self.original = text = disk
-                bindings = self.validate_text()
-                if not bindings:
-                    self.show_editor(True)
-                    return
-                if text != self.original:
-                    save_shortcuts(self.path, text)
-                    self.original = text
-                self.bindings = bindings
+                if self.reset_pending:
+                    if disk != self.original:
+                        raise ValueError("The file changed on disk. Reload it before restoring defaults.")
+                    save_shortcuts(self.path, DEFAULT_TEXT)
+                    self.original = disk = DEFAULT_TEXT
+                self.bindings = Bindings(disk)
             self.devices.choose(self.device.currentData())
         except (OSError, ValueError) as exc:
-            self.warning.setText(str(exc))
-            self.warning.show()
+            self.warn(str(exc))
             return
         super().accept()

@@ -11,7 +11,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-Launch with `./run.sh` or `./run.sh "/path/to/a video.mp4"`. With the environment activated, `python -m video_compressor` works too.
+Launch with `./run.sh` or `./run.sh "/path/to/a video.mp4"`. The app starts maximized. With the environment activated, `python -m video_compressor` works too.
 
 On Windows, use PowerShell in the repository directory.
 
@@ -26,7 +26,7 @@ The app uses the FFmpeg binary supplied by `imageio-ffmpeg` on supported platfor
 ## Editing and saving
 
 1. Drop a local file on the window or press **Ctrl+O**. Switch between **Compression** and **Trim & Crop** without losing edits.
-2. Press **I** and **O** to mark ranges. A leading Out starts at zero and a final In continues to the end. Repeating the same kind of mark moves that boundary. An opposite mark separates ranges. **B** splits at the playhead. Click a segment to select it, drag it to move it, or type exact In and Out times. **Keep** exports the marked ranges and **Remove** exports their complement.
+2. Press **I** and **O** to mark ranges, including while dragging the playhead. A leading Out starts at zero and a final In continues to the end. Repeating the same kind of mark moves that boundary. An opposite mark separates ranges. **B** splits at the playhead. Click a segment to select it, drag it to move it, or type exact In and Out times. **Keep** exports the marked ranges and **Remove** exports their complement.
 3. **V** crops, **S** scales, **H** pans and **Z** fits the preview. Hold Shift to scale proportionally. Viewing zoom is independent of the output dimensions. Times accept seconds or `HH:MM:SS.mmm`. Numeric settings accept arithmetic. Frame snapping uses the source's nominal frame rate, so frame stepping is approximate on variable-frame-rate footage.
 4. Choose **Export…** or press **Ctrl+E** and select an MP4 destination. Encoding starts after the save dialog. It uses a temporary file in that folder and replaces the destination only on success. The source cannot be the destination. Target sizes are approximate.
 
@@ -40,7 +40,7 @@ Open **Settings** from the bottom bar or press **F1** or **Ctrl+,**.
 
 GPU acceleration applies to the video encoder. Trimming, cropping, scaling and audio processing still use the CPU. Hardware encoders use their own defaults for preset and tune. Available choices depend on your FFmpeg build, drivers and hardware. The app checks VA-API on Linux, NVENC through `nvidia-smi`, AMF and Quick Sync on Windows, and VideoToolbox on macOS.
 
-**Open shortcuts.txt** creates the file in your user configuration directory and opens it inside Settings. On Linux the default path is `~/.config/Video Compressor/shortcuts.txt`. You can also choose **Open externally**, edit the file, then click **Reload**. **Save** checks for conflicts and applies changes immediately. **Restore defaults** resets the text before saving.
+**Open shortcuts.txt** opens the file in your desktop’s default text editor, creating it on first use. On Linux the default path is `~/.config/Video Compressor/shortcuts.txt`. After saving in the external editor, click **Reload** to preview the changes or **Save** to validate and apply them immediately. To reset the file, choose **Restore default shortcuts** and click **Save**.
 
 ```text
 # Use one key or key combination per shortcut. Separate alternatives with |.

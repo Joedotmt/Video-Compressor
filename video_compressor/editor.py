@@ -442,7 +442,10 @@ class Editor(QWidget):
                 self.pan_key = event.key()
                 self.canvas.space, self.canvas.panned = True, False
             return True
-        if not action or self.timeline.drag or self.canvas.drag:
+        if not action or self.canvas.drag:
+            return False
+        if self.timeline.drag and not (self.timeline.drag in ("track", "ruler")
+                                       and action in ("mark_in", "mark_out")):
             return False
         if action in ("select", "deselect"):
             if focus != self.canvas:

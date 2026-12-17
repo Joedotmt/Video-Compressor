@@ -11,10 +11,10 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPlainTextEdit, QPushButton
 
 from video_compressor.__main__ import configure_file_picker
 from video_compressor.devices import Device, RenderDevices
@@ -125,6 +125,22 @@ class HeaderTests(QtTests):
                     if side or end:
                         QTest.mouseClick(window, Qt.LeftButton, pos=QPoint(px, py))
                         resize.assert_called_with(side | end)
+            # A press just inside the visible edge should reach the frame even
+            # when a child widget, such as the header, fills that area.
+            for pos, edge, cursor in [
+                (QPoint(rect.left() + 5, y), Qt.LeftEdge, Qt.SizeHorCursor),
+                (QPoint(x, rect.top() + 4), Qt.TopEdge, Qt.SizeVerCursor),
+                (QPoint(rect.right() - 3, rect.bottom() - 15), Qt.RightEdge | Qt.BottomEdge, Qt.SizeFDiagCursor),
+                (QPoint(rect.left() + 15, rect.bottom() - 4), Qt.LeftEdge | Qt.BottomEdge, Qt.SizeBDiagCursor),
+            ]:
+                target = window.childAt(pos)
+                local = target.mapFrom(window, pos)
+                QTest.mouseMove(target, local)
+                self.assertEqual(target.cursor().shape(), cursor)
+                QTest.mouseClick(target, Qt.LeftButton, pos=local)
+                resize.assert_called_with(edge)
+            close = header.close_button
+            self.assertIs(window.childAt(close.mapTo(window, close.rect().center())), close)
         frame = window.grab().toImage()
 
         def alpha(x, y):
@@ -139,11 +155,13 @@ class HeaderTests(QtTests):
         self.assertTrue(window.isMaximized())
         self.assertEqual(window.contentsRect(), window.rect())
         self.assertFalse(window.edges_at(QPoint(2, 2)))
+        self.assertFalse(window.rim.isVisible())
         self.assertEqual(header.maximize.accessibleName(), "Restore")
         header.maximize.click()
         self.app.processEvents()
         self.assertFalse(window.isMaximized())
         self.assertEqual(window.contentsRect().left(), rect.left())
+        self.assertTrue(window.rim.isVisible())
         header.minimize.click()
         self.assertTrue(window.isMinimized())
         window.showNormal()
@@ -206,16 +224,16 @@ class DesktopTests(QtTests):
         def edit():
             dialog = self.app.activeModalWidget()
             opened.append(isinstance(dialog, Preferences))
-            dialog.toggle.click()
-            dialog.text.selectAll()
-            QTest.keyClicks(dialog.text, "mark_in = K")
-            dialog.text.appendPlainText("mark_out = Ctrl+L\nsettings = F2\nopen = \n")
+            dialog.open_file.click()
+            w.shortcuts_path.write_text("mark_in = K\nmark_out = Ctrl+L\nsettings = F2\nopen = \n")
             dialog.accept()
             if dialog.isVisible():
                 dialog.reject()
 
-        QTimer.singleShot(30, edit)
-        QTest.keyClick(e.timeline, Qt.Key_F1)
+        with patch.object(QDesktopServices, "openUrl", return_value=True) as launch:
+            QTimer.singleShot(30, edit)
+            QTest.keyClick(e.timeline, Qt.Key_F1)
+            launch.assert_called_once_with(QUrl.fromLocalFile(str(w.shortcuts_path)))
         self.assertEqual(opened, [True])
         self.assertFalse(e.cuts.ranges)
         w.activateWindow()  # The offscreen plugin has no window manager to restore focus.
@@ -243,14 +261,20 @@ class DesktopTests(QtTests):
         w.devices.finished.emit([], "")
         dialog = Preferences(w, w.devices, w.shortcuts_path, w.editor.bindings)
         dialog.show()
-        dialog.toggle.click()
+        self.assertIsNone(dialog.findChild(QPlainTextEdit))
+        with patch.object(QDesktopServices, "openUrl", return_value=False):
+            dialog.open_file.click()
+        self.assertIn("Could not open", dialog.warning.text())
         self.assertEqual(w.shortcuts_path.read_text(), DEFAULT_TEXT)
-        dialog.text.setPlainText("mark_in = O")
+        w.shortcuts_path.write_text("mark_in = O")
         dialog.accept()
         self.assertTrue(dialog.isVisible())
         self.assertIn("mark_out", dialog.warning.text())
-        self.assertEqual(w.shortcuts_path.read_text(), DEFAULT_TEXT)
-        dialog.text.setPlainText("mark_in = L")
+        self.assertEqual(w.shortcuts_path.read_text(), "mark_in = O")
+        w.shortcuts_path.write_text("mark_in = L")
+        dialog.reload()
+        self.assertFalse(dialog.warning.isVisible())
+        dialog.restore_defaults()
         w.shortcuts_path.write_text("mark_in = K")
         dialog.accept()
         self.assertIn("changed on disk", dialog.warning.text())
@@ -261,6 +285,29 @@ class DesktopTests(QtTests):
         w.shortcuts_path.write_text("mark_in = M")
         other.accept()
         self.assertEqual(other.bindings.label("mark_in"), "M")
+
+    def test_mark_in_and_out_while_scrubbing(self):
+        e, t = self.e, self.e.timeline
+        for y, start, end in [(12, Qt.Key_I, Qt.Key_O), (50, Qt.Key_K, Qt.Key_L)]:
+            if y == 50:
+                self.w.apply_bindings(Bindings("mark_in = K\nmark_out = L"))
+            e.reset_trim()
+            QTest.mousePress(t, Qt.LeftButton, pos=QPoint(round(t.x(5)), y))
+            QTest.mouseMove(t, QPoint(round(t.x(25)), y))
+            QTest.keyClick(t, start)
+            self.assertEqual(e.cuts.kept(), [(25, 100)])
+            QTest.mouseMove(t, QPoint(round(t.x(60)), y))
+            QTest.keyClick(t, end)
+            self.assertEqual(e.cuts.kept(), [(25, 60)])
+            QTest.mouseRelease(t, Qt.LeftButton, pos=QPoint(round(t.x(80)), y))
+            self.assertEqual(t.playhead, 80)
+            self.assertEqual(e.cuts.kept(), [(25, 60)])
+        # Moving a segment must never reassign its boundaries via a shortcut.
+        center = QPoint(round(t.x(40)), 50)
+        QTest.mousePress(t, Qt.LeftButton, pos=center)
+        QTest.keyClick(t, Qt.Key_K)
+        QTest.mouseRelease(t, Qt.LeftButton, pos=center)
+        self.assertEqual(e.cuts.kept(), [(25, 60)])
 
     def test_custom_pan_and_direction_shortcuts(self):
         w, e = self.w, self.e

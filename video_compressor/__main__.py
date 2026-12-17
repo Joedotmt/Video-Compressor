@@ -23,7 +23,7 @@ def main():
     app.setApplicationName(TITLE)
     apply_theme(app)
     window = Window()
-    window.show()
+    window.showMaximized()
     if len(app.arguments()) > 1:
         window.open_file(Path(app.arguments()[1]))
     return app.exec()
