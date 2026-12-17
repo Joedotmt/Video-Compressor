@@ -1,0 +1,296 @@
+"""Offscreen interaction tests with a real FFmpeg, FFprobe, Qt player and save dialog."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit
+
+from video_compressor.__main__ import configure_file_picker
+from video_compressor.encoder import command, ffmpeg
+from video_compressor.header import ResizeGrip
+from video_compressor.model import Crop, Segment
+from video_compressor.widgets import apply_theme
+from video_compressor.window import Window
+
+
+def probe(path):
+    data = subprocess.check_output([os.environ.get("FFPROBE", "ffprobe"), "-v", "error",
+                                    "-show_streams", "-of", "json", str(path)])
+    return json.loads(data)["streams"]
+
+
+class QtTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not QApplication.instance():
+            # Only the automated dialog tests need Qt widgets they can type into.
+            QApplication.setAttribute(Qt.AA_DontUseNativeDialogs)
+        cls.app = QApplication.instance() or QApplication([])
+        apply_theme(cls.app)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop integration")
+class HeaderTests(QtTests):
+    def test_gnome_picker_uses_portal(self):
+        with patch.dict(os.environ, XDG_CURRENT_DESKTOP="GNOME", QT_QPA_PLATFORMTHEME="gtk3"):
+            configure_file_picker()
+            self.assertEqual(os.environ["QT_QPA_PLATFORMTHEME"], "xdgdesktopportal")
+
+    def test_header_controls_and_resize(self):
+        window = Window()
+        self.addCleanup(window.close)
+        window.show()
+        QTest.qWait(20)
+        header = window.header
+        self.assertTrue(window.windowFlags() & Qt.FramelessWindowHint)
+        self.assertEqual(header.y(), 0)
+        for widget in [window.tabs, window.open_button, window.export_button]:
+            self.assertTrue(header.isAncestorOf(widget))
+        handle = window.windowHandle()
+        with patch.object(handle, "startSystemMove") as move:
+            QTest.mousePress(header.filename, Qt.LeftButton, pos=QPoint(5, 6))
+            QTest.mouseMove(header.filename, QPoint(45, 6))
+            QTest.mouseRelease(header.filename, Qt.LeftButton, pos=QPoint(45, 6))
+            move.assert_called_once()
+        grips = window.findChildren(ResizeGrip)
+        self.assertEqual(len(grips), 8)
+        with patch.object(handle, "startSystemResize") as resize:
+            for grip in grips:
+                self.assertTrue(grip.isVisible())
+                QTest.mouseClick(grip, Qt.LeftButton)
+                resize.assert_called_with(grip.edge)
+        QTest.mouseDClick(header.filename, Qt.LeftButton)
+        self.app.processEvents()
+        self.assertTrue(window.isMaximized())
+        self.assertFalse(any(grip.isVisible() for grip in grips))
+        self.assertEqual(header.maximize.accessibleName(), "Restore")
+        header.maximize.click()
+        self.app.processEvents()
+        self.assertFalse(window.isMaximized())
+        self.assertTrue(all(grip.isVisible() for grip in grips))
+        header.minimize.click()
+        self.assertTrue(window.isMinimized())
+        window.showNormal()
+        header.close_button.click()
+        self.assertFalse(window.isVisible())
+
+
+class DesktopTests(QtTests):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.tmp.name)
+        cls.source = cls.folder / "movie with spaces.mp4"
+        cls.silent = cls.folder / "silent.mp4"
+        subprocess.run([ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "4",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", cls.source], check=True)
+        subprocess.run([ffmpeg(), "-v", "error", "-i", cls.source, "-an", "-c:v", "copy", cls.silent], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def wait(self, condition, seconds=8):
+        limit = time.monotonic() + seconds
+        while not condition() and time.monotonic() < limit:
+            QTest.qWait(15)
+        self.assertTrue(condition(), self.w.logs.toPlainText())
+
+    def setUp(self):
+        self.w = Window()
+        self.w.resize(1150, 795)
+        self.w.show()
+        self.w.tabs.setCurrentIndex(1)
+        self.w.open_file(self.source)
+        self.wait(lambda: self.w.task is None)
+        self.e = self.w.editor
+        self.assertEqual(self.w.path, self.source)
+        self.wait(lambda: self.e.canvas.frame.isValid())
+
+    def tearDown(self):
+        if self.w.runner.busy:
+            self.w.runner.cancel()
+            self.wait(lambda: not self.w.runner.busy)
+        self.w.close()
+        self.w.deleteLater()
+        QTest.qWait(10)
+
+    def test_frame_stepping_and_final_scrub_position(self):
+        e = self.e
+        for index in (1, 25, 26, 24, 99):
+            e.seek(index)
+            self.wait(lambda: round(e.canvas.frame.startTime() * 25 / 1e6) == index)
+        for index in range(10, 60):
+            e.seek(index, False)
+        self.assertTrue(e.seek_timer.isActive())
+        e.seek(62, True)
+        self.assertFalse(e.seek_timer.isActive())
+        self.wait(lambda: round(e.canvas.frame.startTime() * 25 / 1e6) == 62)
+
+    def test_shortcuts_segment_drag_and_crop(self):
+        e, t = self.e, self.e.timeline
+        t.setFocus()
+        for frame, key in [(25, Qt.Key_I), (50, Qt.Key_O), (75, Qt.Key_I)]:
+            e.seek(frame)
+            QTest.keyClick(t, key)
+        self.assertEqual(e.cuts.kept(), [(25, 50), (75, 100)])
+        start = QPoint(round(t.x(37)), 50)
+        end = QPoint(round(t.x(47)), 50)
+        QTest.mousePress(t, Qt.LeftButton, pos=start)
+        QTest.mouseMove(t, end)
+        QTest.mouseRelease(t, Qt.LeftButton, pos=end)
+        self.assertEqual(e.cuts.ranges[0], Segment(35, 60))
+        self.assertEqual(t.playhead, 75)
+        e.boundaries[0].setText("1.25")
+        e.boundaries[0].editingFinished.emit()
+        self.assertEqual(e.cuts.ranges[0].start, 31)
+        e.seek(40)
+        QTest.keyClick(t, Qt.Key_B)
+        QTest.keyClick(t, Qt.Key_Delete)
+        self.assertEqual(e.cuts.kept(), [(31, 40), (75, 100)])
+        QTest.keyClick(t, Qt.Key_Equal)
+        self.assertEqual(t.zoom, 2)
+        e.crop_fields[2].setFocus()
+        QTest.keyClick(e.crop_fields[2], Qt.Key_I)
+        self.assertEqual(e.cuts.kept(), [(31, 40), (75, 100)])
+        e.crop_fields[2].setText("160/2")
+        QTest.keyClick(e.crop_fields[2], Qt.Key_Return)
+        self.assertEqual(e.model.crop.w, 80)
+        self.assertEqual(self.w.settings.width_input.text(), "80")
+        e.tool("Scale")
+        before = e.canvas.crop_rect()
+        origin = before.bottomRight().toPoint()
+        dest = origin + QPoint(40, 25)
+        QTest.mousePress(e.canvas, Qt.LeftButton, pos=origin)
+        QTest.mouseMove(e.canvas, dest)
+        QTest.mouseRelease(e.canvas, Qt.LeftButton, pos=dest)
+        self.assertGreater(e.model.size[0], 80)
+        self.assertEqual(e.canvas.crop_rect().topLeft(), before.topLeft())
+        self.w.tabs.setCurrentIndex(0)
+        self.w.settings.width_input.setText("40")
+        self.w.settings.width_input.editingFinished.emit()
+        self.assertEqual(e.model.size[0], 40)
+
+    def dialog(self, path=None):
+        opened = []
+        def select():
+            dialog = self.app.activeModalWidget()
+            opened.append(isinstance(dialog, QFileDialog) and not self.w.runner.busy)
+            if path:
+                name = dialog.findChild(QLineEdit, "fileNameEdit")
+                name.selectAll()
+                QTest.keyClicks(name, path.name)
+                dialog.accept()
+            else:
+                dialog.reject()
+        QTimer.singleShot(100, select)
+        self.w.export()
+        self.assertEqual(opened, [True])
+
+    def test_save_chooser_and_real_export(self):
+        self.dialog()
+        self.assertIsNone(self.w.task)
+        e = self.e
+        for frame, mark in [(0, True), (25, False), (50, True), (75, False)]:
+            e.seek(frame)
+            e.mark(mark)
+        e.model.crop = Crop(11, 13, 96, 80)
+        e.resize_output(96, 64)
+        self.w.settings.speed.setText("2")
+        self.w.settings.target.setText(".12")
+        e.toggle_mute()
+        path = self.folder / "edited file.mp4"
+        self.dialog(path)
+        self.wait(lambda: not self.w.task)
+        self.assertEqual(self.w.output_path, path, self.w.logs.toPlainText())
+        video, audio = probe(path)
+        self.assertEqual((video["codec_name"], video["width"], video["height"]), ("h264", 96, 64))
+        self.assertEqual(video["sample_aspect_ratio"], "1:1")
+        self.assertAlmostEqual(float(video["duration"]), 1, delta=.06)
+        self.assertEqual(audio["codec_name"], "aac")
+        self.assertAlmostEqual(float(audio["duration"]), 1, delta=.06)
+        self.assertTrue(self.w.reveal.isVisible())
+        # Compare decoded pixels with an independent select-based reference.
+        def decode(file, filters):
+            return subprocess.check_output([ffmpeg(), "-v", "error", "-i", file, "-an",
+                                            *filters, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        expected = decode(self.source, ["-vf", "select='lt(t,1)+between(t,2,2.999)',"
+                                       "setpts=N/(50*TB),crop=96:80:11:13:exact=1,scale=96:64,fps=25"])
+        actual = decode(path, [])
+        self.assertEqual(len(expected), len(actual))
+        self.assertLess(sum(abs(x - y) for x, y in zip(expected, actual)) / len(actual), 12)
+
+    def test_cancel_failure_and_source_protection(self):
+        job = self.w.validate()
+        args = command(job, self.source)
+        self.w.render(self.source, args, job.duration)
+        self.assertIn("original", self.w.status.text())
+        path = self.folder / "existing.mp4"
+        path.write_bytes(b"existing data")
+        for options in [args, ["-invalid-option"]]:
+            self.w.render(path, options, job.duration)
+            if options is args:
+                self.w.cancel.click()
+            self.wait(lambda: not self.w.task)
+            self.assertEqual(path.read_bytes(), b"existing data")
+            self.assertFalse(list(self.folder.glob(".render-*")))
+
+    def test_proxy_and_silent_playback(self):
+        self.e.seek(25)
+        self.e.mark(True)
+        self.e.proxy.click()
+        self.wait(lambda: self.w.task is None)
+        self.wait(lambda: not self.e.loading)
+        self.assertEqual(self.e.cuts.kept(), [(25, 100)])
+        self.assertEqual(self.w.path, self.source)
+        proxy = self.w.preview_path
+        self.assertEqual(self.e.player.source().toLocalFile(), str(proxy))
+        self.e.proxy.click()
+        self.wait(lambda: not self.e.loading)
+        self.assertEqual(self.e.player.source().toLocalFile(), str(self.source))
+        self.assertEqual(self.e.timeline.playhead, 25)
+        self.w.open_file(self.silent)
+        self.wait(lambda: self.w.task is None and not self.e.loading)
+        self.assertFalse(proxy.exists())
+        self.assertFalse(self.w.settings.audio.isEnabled())
+        self.assertFalse(self.e.cuts.ranges)
+        self.e.seek(25)
+        self.e.mark(True)
+        self.e.seek(35)
+        self.e.mark(False)
+        self.e.seek(0)
+        self.e.kept_only.setChecked(True)
+        self.e.play()
+        self.wait(lambda: self.e.timeline.playhead >= 26)
+        self.wait(lambda: not self.e.player.isPlaying())
+        self.assertLess(self.e.timeline.playhead, 40)
+
+    def test_other_codecs_without_audio(self):
+        self.w.settings.audio.setChecked(False)
+        for i, codec in [(1, "hevc"), (2, "av1")]:
+            self.w.settings.codec.setCurrentIndex(i)
+            self.w.settings.preset.setCurrentIndex(self.w.settings.preset.count() - 1 if i == 2 else 0)
+            self.e.seek(10)
+            self.e.mark(True)
+            self.e.seek(20)
+            self.e.mark(False)
+            job = self.w.validate()
+            path = self.folder / f"{codec}.mp4"
+            self.w.render(path, command(job, self.source), job.duration)
+            self.wait(lambda: not self.w.task)
+            self.assertEqual(self.w.output_path, path, self.w.logs.toPlainText())
+            video, = probe(path)
+            self.assertEqual(video["codec_name"], codec)
+            self.assertEqual(int(video["nb_frames"]), 10)

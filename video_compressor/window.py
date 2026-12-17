@@ -1,0 +1,357 @@
+"""Desktop application and file lifecycle."""
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap, QShortcut
+from PySide6.QtSvg import QSvgRenderer, QtSvg
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel, QMainWindow,
+                               QMessageBox, QPlainTextEdit, QProgressBar, QStackedWidget,
+                               QTabBar, QVBoxLayout, QWidget)
+
+from .editor import Editor
+from .encoder import command, preview_command
+from .header import HeaderBar, install_resize_grips
+from .model import timecode
+from .process import MediaProcess
+from .settings import Settings
+from .widgets import button, flexible_label, row
+
+TITLE = "Video Compressor"
+ICON = Path(__file__).resolve().parents[1] / "data/icons/io.github.Joedotmt.JoemtVideoCompressor.svg"
+VIDEO_FILTER = "Videos (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mts *.m2ts *.ts *.wmv *.mpg *.mpeg *.flv *.ogv *.mxf);;All files (*)"
+
+
+def application_icon():
+    # The browser SVG uses a shadow filter unsupported by Qt's SVG renderer.
+    renderer = QSvgRenderer()
+    renderer.setOptions(QtSvg.Option.Tiny12FeaturesOnly)
+    renderer.load(str(ICON))
+    pixmap = QPixmap(256, 256)
+    pixmap.fill(Qt.transparent)
+    with QPainter(pixmap) as painter:
+        renderer.render(painter)
+    return QIcon(pixmap)
+
+
+class DropZone(QFrame):
+    def __init__(self, choose, icon):
+        super().__init__(objectName="drop")
+        self.choose = choose
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(550, 265)
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignCenter)
+        layout.setSpacing(12)
+        logo = QLabel(alignment=Qt.AlignCenter)
+        logo.setPixmap(icon.pixmap(QSize(72, 72)))
+        layout.addWidget(logo)
+        layout.addWidget(QLabel("Drop a video here", objectName="title", alignment=Qt.AlignCenter))
+        layout.addWidget(button("Choose Video…", choose, "Open a video (Ctrl+O)"), alignment=Qt.AlignCenter)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.choose()
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        if sys.platform.startswith("linux"):
+            self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setWindowTitle(TITLE)
+        self.setWindowIcon(application_icon())
+        self.resize(1150, 795)
+        self.setAcceptDrops(True)
+        self.path = None
+        self.output_path = None
+        self.task = None
+        self.closing = False
+        self.preview_path = None
+        self.previews = tempfile.TemporaryDirectory(prefix="video-preview-", ignore_cleanup_errors=True)
+        self.runner = MediaProcess(self)
+        self.runner.finished.connect(self.finished)
+        self.runner.progress.connect(self.progress)
+        self.timer = QTimer(self, singleShot=True, interval=60)
+        self.timer.timeout.connect(self.validate)
+        self.log_dialog = QDialog(self)
+        self.log_dialog.resize(780, 400)
+        self.log_dialog.setWindowTitle("Processing Details")
+        self.logs = QPlainTextEdit(readOnly=True)
+        self.logs.setMaximumBlockCount(400)
+        QVBoxLayout(self.log_dialog).addWidget(self.logs)
+        self.runner.log.connect(self.logs.appendPlainText)
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.tabs = QTabBar()
+        self.tabs.addTab("Compression")
+        self.tabs.addTab("Trim && Crop")
+        self.tabs.setDrawBase(False)
+        self.tabs.setExpanding(False)
+        self.open_button = button("Choose Video…", self.choose, "Open a video (Ctrl+O)")
+        self.export_button = button("Export…", self.export, "Choose save location and export (Ctrl+E)")
+        self.export_button.setObjectName("primary")
+        self.export_button.setEnabled(False)
+        self.cancel = button("Cancel", lambda: self.runner.cancel())
+        self.cancel.hide()
+        self.header = HeaderBar(self, self.tabs, self.open_button, self.export_button, self.cancel)
+        self.header.filename.setText(TITLE)
+        self.setMenuWidget(self.header)
+        self.pages = QStackedWidget()
+        self.editor = Editor()
+        self.settings = Settings(self.editor)
+        self.pages.addWidget(self.settings)
+        self.pages.addWidget(self.editor)
+        empty = QWidget()
+        QVBoxLayout(empty).addWidget(DropZone(self.choose, self.windowIcon()), alignment=Qt.AlignCenter)
+        self.pages.addWidget(empty)
+        self.pages.setCurrentIndex(2)
+        self.tabs.currentChanged.connect(self.select_tab)
+        layout.addWidget(self.pages, 1)
+        self.status = flexible_label()
+        self.status.setText("Ready")
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(200)
+        self.bar.hide()
+        self.reveal = button("Open folder", self.show_output)
+        self.reveal.hide()
+        layout.addWidget(row(self.status, self.bar, self.reveal,
+                             button("Processing Details", self.log_dialog.show),
+                             button("Keyboard Shortcuts", self.shortcuts)))
+        self.editor.changed.connect(self.dirty)
+        self.editor.size_changed.connect(self.settings.sync_size)
+        self.editor.notice.connect(self.message)
+        self.editor.make_preview.connect(self.make_preview)
+        self.settings.changed.connect(self.dirty)
+        QShortcut("Ctrl+O", self, activated=self.choose)
+        QShortcut("Ctrl+E", self, activated=self.export)
+        QShortcut("F1", self, activated=self.shortcuts)
+        if self.header.custom_frame:
+            install_resize_grips(self)
+        self.resize(min(self.width(), self.screen().availableGeometry().width()),
+                    min(self.height(), self.screen().availableGeometry().height() - 50))
+
+    def message(self, text, error=False):
+        self.status.setText(text)
+        self.status.setToolTip(text)
+        self.status.setStyleSheet("color:#ffab91" if error else "color:#bbb")
+
+    def select_tab(self, index):
+        if self.path:
+            self.pages.setCurrentIndex(index)
+            if index == 0:
+                self.editor.player.pause()
+            else:
+                self.editor.timeline.setFocus()
+
+    def dirty(self):
+        if self.path and not self.task:
+            self.reveal.hide()
+            if not self.timer.isActive():
+                self.timer.start()
+
+    def validate(self):
+        self.timer.stop()
+        if not self.path or self.task:
+            return None
+        try:
+            job = self.settings.validate()
+            w, h = job.size
+            self.message(f"MP4   ·   {w} × {h}   ·   {job.fps:.5g} fps   ·   {timecode(job.duration)}   ·   "
+                         f"{job.video_bps / 1000:,.0f} kbps")
+            self.export_button.setEnabled(True)
+            return job
+        except ValueError as exc:
+            self.message(str(exc), True)
+            self.export_button.setEnabled(False)
+            return None
+
+    def choose(self):
+        if not self.task:
+            name, _ = QFileDialog.getOpenFileName(self, "Choose Video", str(self.path.parent) if self.path else "",
+                                                  VIDEO_FILTER)
+            if name:
+                self.open_file(Path(name))
+
+    def dragEnterEvent(self, event):
+        if not self.task and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                event.acceptProposedAction()
+                self.open_file(Path(url.toLocalFile()))
+                break
+
+    def busy(self, task):
+        self.task = task
+        self.pages.setEnabled(not task)
+        self.open_button.setEnabled(not task)
+        self.tabs.setEnabled(not task)
+        self.export_button.setVisible(not task)
+        self.cancel.setVisible(bool(task))
+        self.bar.setVisible(bool(task))
+        if task:
+            self.timer.stop()
+            self.editor.player.pause()
+            self.editor.seek_timer.stop()
+            self.editor.timeline.drag = self.editor.canvas.drag = None
+            self.editor.canvas.space = False
+            self.started = time.monotonic()
+            self.bar.setRange(0, 0)
+            self.logs.clear()
+            self.reveal.hide()
+            self.message(task + "…")
+
+    def open_file(self, path):
+        if self.task:
+            return
+        if not path.is_file():
+            self.message("Choose a local video file.", True)
+            return
+        self.pending = path.absolute()
+        self.busy("Reading video")
+        self.runner.probe(self.pending)
+
+    def export(self):
+        if not self.path or self.task:
+            return
+        focus = QApplication.focusWidget()
+        if focus:
+            focus.clearFocus()
+        job = self.validate()
+        if not job:
+            return
+        self.editor.player.pause()
+        suggestion = self.path.with_name(self.path.stem + "_compressed.mp4")
+        dialog = QFileDialog(self, "Export Video", str(suggestion.parent), "MP4 video (*.mp4)")
+        dialog.setAcceptMode(QFileDialog.AcceptSave)
+        dialog.setDefaultSuffix("mp4")
+        dialog.selectFile(suggestion.name)
+        if dialog.exec():
+            path = Path(dialog.selectedFiles()[0])
+            if path.suffix.lower() != ".mp4":
+                self.message("Use an .mp4 filename.", True)
+            else:
+                self.render(path, command(job, self.path), job.duration)
+        dialog.deleteLater()
+
+    def make_preview(self):
+        if not self.path or self.task:
+            return
+        if self.preview_path:
+            self.use_preview(self.editor.player.source() != QUrl.fromLocalFile(str(self.preview_path)))
+            return
+        path = Path(self.previews.name) / f"preview-{time.time_ns()}.mp4"
+        self.render(path, preview_command(self.path), self.editor.source.duration, preview=True)
+
+    def use_preview(self, enabled):
+        self.editor.set_media(self.preview_path if enabled else self.path)
+        self.editor.proxy.setText("Show original" if enabled else "Use preview")
+        self.editor.proxy.setToolTip("Switch preview quality. Export always uses the source.")
+        self.message("Compatible preview active. Export will use the original file."
+                     if enabled else "Showing the original video.")
+
+    def render(self, path, args, duration, preview=False):
+        self.busy("Creating preview" if preview else "Exporting")
+        try:
+            self.runner.render(self.path, path, args, duration)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.finished(None, str(exc))
+
+    def progress(self, fraction):
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(int(fraction * 1000))
+        self.message(f"{self.task}   ·   {time.monotonic() - self.started:.1f} s elapsed   ·   "
+                     f"{self.runner.destination.name}")
+
+    def finished(self, result, error):
+        task = self.task
+        if self.closing:
+            self.busy(None)
+            QTimer.singleShot(0, self.close)
+            return
+        if not error and task == "Reading video":
+            self.path = self.pending
+            self.editor.load(self.path, result)
+            if self.preview_path:
+                try:
+                    self.preview_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    self.logs.appendPlainText(str(exc))
+                self.preview_path = None
+                self.editor.proxy.setText("Create preview")
+                self.editor.proxy.setToolTip("Create a temporary copy with frequent keyframes.")
+            self.settings.load()
+            self.setWindowTitle(f"{self.path.name} — {TITLE}")
+            self.header.filename.setText(self.path.name)
+            self.header.filename.setToolTip(str(self.path))
+            self.header.fileinfo.setText(
+                f"{result.width} × {result.height}   ·   {result.fps:.5g} fps   ·   "
+                f"{timecode(result.duration)}   ·   {result.size_mb:,.2f} MB")
+            self.header.fileinfo.setToolTip(self.header.fileinfo.text())
+            self.header.fileinfo.show()
+        self.busy(None)
+        self.select_tab(self.tabs.currentIndex())
+        self.validate()
+        if error:
+            self.message(error, error != "Cancelled.")
+        elif task == "Creating preview":
+            self.preview_path = result
+            self.use_preview(True)
+        elif task == "Exporting":
+            self.output_path = result
+            size = result.stat().st_size / 1048576
+            delta = (size / self.editor.source.size_mb - 1) * 100
+            self.message(f"Saved {result.name}   ·   {size:,.2f} MB   ·   {delta:+.1f}%   ·   "
+                         f"{time.monotonic() - self.started:.1f} s")
+            self.status.setToolTip(str(result))
+            self.reveal.show()
+
+    def show_output(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.output_path.parent)))
+
+    def closeEvent(self, event):
+        if self.runner.busy:
+            event.ignore()
+            if QMessageBox.question(self, TITLE, "Cancel processing and close the app?") == QMessageBox.Yes:
+                self.closing = True
+                self.runner.cancel()
+            return
+        self.editor.player.stop()
+        self.editor.player.setSource(QUrl())
+        self.previews.cleanup()
+        super().closeEvent(event)
+
+    def shortcuts(self):
+        QMessageBox.information(self, "Keyboard Shortcuts", """Ctrl+O    Open video
+Ctrl+E    Choose export location
+F1           Keyboard shortcuts
+
+Trim & Crop
+I / O       Set In / Out at playhead
+B            Split segment
+Delete    Delete selected segment
+Space     Play or pause
+, / .         Previous or next frame
+← / →     Seek one second, Shift for five
+Home / End    Start or end of video
++ / −       Zoom timeline    \\   Fit timeline
+Alt+wheel    Zoom around pointer
+Middle-drag or wheel    Pan timeline
+
+Preview
+V / S / H    Crop, scale or hand
+Z    Fit preview    Wheel    Zoom
+Space-drag or middle-drag    Pan
+Shift-drag    Scale proportionally
+Arrows on rectangle    Move crop or resize
+Escape / Enter    Deselect or select rectangle
+
+Time fields accept seconds or HH:MM:SS.mmm.""")

@@ -1,0 +1,2 @@
+PySide6-Addons>=6.8,<7
+imageio-ffmpeg>=0.6,<1
