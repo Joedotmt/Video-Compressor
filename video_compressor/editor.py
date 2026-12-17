@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
 from .encoder import expression, number
 from .model import Crop, Cuts, Geometry, clamp, parse_time, timecode
 from .preview import Canvas
+from .shortcuts import Bindings
 from .timeline import Timeline
 from .widgets import button, field, flexible_label, row, transport_icon
 
@@ -20,6 +21,7 @@ class Editor(QWidget):
     def __init__(self):
         super().__init__()
         self.source = None
+        self.bindings = Bindings()
         self.errors = {}
         self.player = QMediaPlayer(self)
         self.sink = QVideoSink(self)
@@ -52,8 +54,8 @@ class Editor(QWidget):
     def tools(self):
         group = QButtonGroup(self)
         self.tools_by_name = {}
-        for name, key in (("Crop", "V"), ("Scale", "S"), ("Hand", "H")):
-            btn = button(name, lambda checked, tool=name: self.tool(tool), f"{name} ({key})")
+        for name in ("Crop", "Scale", "Hand"):
+            btn = button(name, lambda checked, tool=name: self.tool(tool), binding=name.lower())
             btn.setCheckable(True)
             group.addButton(btn)
             self.tools_by_name[name] = btn
@@ -65,7 +67,7 @@ class Editor(QWidget):
         return row(*self.tools_by_name.values(), self.mode_info,
                    button("−", lambda: self.canvas.zoom(self.canvas.scale / 1.25), "Zoom out"),
                    self.zoom, "%", button("+", lambda: self.canvas.zoom(self.canvas.scale * 1.25), "Zoom in"),
-                   button("Fit", self.canvas.fit, "Fit preview (Z)"))
+                   button("Fit", self.canvas.fit, binding="fit_preview"))
 
     def zoom_input(self):
         try:
@@ -111,12 +113,12 @@ class Editor(QWidget):
         self.position = field("Playhead time", 118)
         self.position.editingFinished.connect(self.time_input)
         self.duration = QLabel()
-        self.play_button = button("", self.play, "Play or pause (Space)")
+        self.play_button = button("", self.play, "Play or pause", binding="play")
         self.play_icon = transport_icon("M8 5l11 7-11 7z")
         self.pause_icon = transport_icon("M6 5h4v14H6z M14 5h4v14h-4z")
         self.play_state()
-        back = button("", lambda: self.step(-1), "Previous frame (,)")
-        forward = button("", lambda: self.step(1), "Next frame (.)")
+        back = button("", lambda: self.step(-1), "Previous frame", binding="previous")
+        forward = button("", lambda: self.step(1), "Next frame", binding="next")
         back.setIcon(transport_icon("M17 5h2v14h-2z M15 5v14L5 12z"))
         forward.setIcon(transport_icon("M5 5h2v14H5z M9 5l10 7-10 7z"))
         for btn in (back, forward, self.play_button):
@@ -141,10 +143,10 @@ class Editor(QWidget):
             widget.editingFinished.connect(lambda index=i: self.boundary_input(index))
         self.length = QLabel()
         self.inspector = row(self.label, "In", self.boundaries[0], "Out", self.boundaries[1], self.length,
-                             button("Delete", self.delete), name="inspector", margin=0)
-        layout.addWidget(row(button("Set In (I)", lambda: self.mark(True)),
-                             button("Set Out (O)", lambda: self.mark(False)),
-                             button("Split", self.split, "Split at playhead (B)"),
+                             button("Delete", self.delete, binding="delete"), name="inspector", margin=0)
+        layout.addWidget(row(button("Set In", lambda: self.mark(True), binding="mark_in"),
+                             button("Set Out", lambda: self.mark(False), binding="mark_out"),
+                             button("Split", self.split, binding="split"),
                              button("Reset", self.reset_trim, "Clear trim points"), None, self.inspector))
         self.mode = QComboBox()
         self.mode.addItems(["Keep", "Remove"])
@@ -154,9 +156,9 @@ class Editor(QWidget):
         self.summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.summary.setObjectName("muted")
         layout.addWidget(row("Marked segments", self.mode, self.kept_only, self.summary,
-                             button("−", lambda: self.zoom_timeline(.5), "Zoom timeline out (−)"),
-                             button("+", lambda: self.zoom_timeline(2), "Zoom timeline in (+)"),
-                             button("Fit", lambda: self.timeline.zoom_to(1), "Fit timeline (backslash)")))
+                             button("−", lambda: self.zoom_timeline(.5), binding="zoom_out"),
+                             button("+", lambda: self.zoom_timeline(2), binding="zoom_in"),
+                             button("Fit", lambda: self.timeline.zoom_to(1), binding="fit_timeline")))
 
     def load(self, path, source):
         self.source = source
@@ -420,40 +422,56 @@ class Editor(QWidget):
         if event.type() == QEvent.WindowDeactivate:
             self.canvas.space = False
         if (event.type() not in (QEvent.KeyPress, QEvent.KeyRelease) or not self.source
-                or not self.isVisible() or not self.isEnabled() or not self.window().isActiveWindow()
-                or event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
+                or not self.isVisible() or not self.isEnabled() or QApplication.activeWindow() != self.window()):
+            return False
+        # A modifier can be released before the key that started a pan.
+        if event.type() == QEvent.KeyRelease:
+            if self.canvas.space and event.key() == self.pan_key:
+                if not event.isAutoRepeat():
+                    self.canvas.space = False
+                    if not self.canvas.panned:
+                        self.play()
+                return True
             return False
         focus = QApplication.focusWidget()
         if isinstance(focus, (QLineEdit, QComboBox)):
             return False
-        key = event.key()
-        if key == Qt.Key_Space:
+        action = self.bindings.match(event)
+        if action == "play":
             if not event.isAutoRepeat():
-                if event.type() == QEvent.KeyPress:
-                    self.canvas.space, self.canvas.panned = True, False
-                elif self.canvas.space:
-                    self.canvas.space = False
-                    if not self.canvas.panned:
-                        self.play()
+                self.pan_key = event.key()
+                self.canvas.space, self.canvas.panned = True, False
             return True
-        if event.type() == QEvent.KeyRelease or self.timeline.drag or self.canvas.drag:
+        if not action or self.timeline.drag or self.canvas.drag:
             return False
-        if key in (Qt.Key_Left, Qt.Key_Right):
-            if isinstance(focus, QSlider) or (focus == self.canvas and self.canvas.selected):
+        if action in ("select", "deselect"):
+            if focus != self.canvas:
                 return False
-            seconds = self.source.seconds(self.timeline.playhead)
-            delta = 5 if event.modifiers() & Qt.ShiftModifier else 1
-            self.seek(self.source.index(seconds + (delta if key == Qt.Key_Right else -delta)))
+            self.canvas.select(action == "select")
             return True
-        actions = {Qt.Key_I: lambda: self.mark(True), Qt.Key_O: lambda: self.mark(False),
-                   Qt.Key_B: self.split, Qt.Key_Delete: self.delete,
-                   Qt.Key_Comma: lambda: self.step(-1), Qt.Key_Period: lambda: self.step(1),
-                   Qt.Key_Plus: lambda: self.zoom_timeline(2), Qt.Key_Equal: lambda: self.zoom_timeline(2),
-                   Qt.Key_Minus: lambda: self.zoom_timeline(.5), Qt.Key_Backslash: lambda: self.timeline.zoom_to(1),
-                   Qt.Key_H: lambda: self.tool("Hand"), Qt.Key_V: lambda: self.tool("Crop"),
-                   Qt.Key_S: lambda: self.tool("Scale"), Qt.Key_Z: self.canvas.fit,
-                   Qt.Key_Home: lambda: self.seek(0), Qt.Key_End: lambda: self.seek(self.source.frames)}
-        if key in actions:
-            actions[key]()
+        direction = action.removeprefix("fast_")
+        if direction in ("left", "right", "up", "down"):
+            dx = (direction == "right") - (direction == "left")
+            dy = (direction == "down") - (direction == "up")
+            fast = action.startswith("fast_")
+            if focus == self.canvas and self.canvas.selected:
+                n = 10 if fast else 1
+                self.canvas.nudge(dx * n, dy * n)
+            elif dx and not isinstance(focus, QSlider):
+                seconds = self.source.seconds(self.timeline.playhead)
+                self.seek(self.source.index(seconds + dx * (5 if fast else 1)))
+            else:
+                return False
+            return True
+        actions = {"mark_in": lambda: self.mark(True), "mark_out": lambda: self.mark(False),
+                   "split": self.split, "delete": self.delete,
+                   "previous": lambda: self.step(-1), "next": lambda: self.step(1),
+                   "zoom_in": lambda: self.zoom_timeline(2), "zoom_out": lambda: self.zoom_timeline(.5),
+                   "fit_timeline": lambda: self.timeline.zoom_to(1),
+                   "hand": lambda: self.tool("Hand"), "crop": lambda: self.tool("Crop"),
+                   "scale": lambda: self.tool("Scale"), "fit_preview": self.canvas.fit,
+                   "start": lambda: self.seek(0), "end": lambda: self.seek(self.source.frames)}
+        if action in actions:
+            actions[action]()
             return True
         return False

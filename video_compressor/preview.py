@@ -237,24 +237,13 @@ class Canvas(QWidget):
         self.drag = None
         self.refresh()
 
-    def keyPressEvent(self, event):
-        key = event.key()
-        if key == Qt.Key_Escape:
-            self.select(False)
-        elif key in (Qt.Key_Return, Qt.Key_Enter):
-            self.select(True)
-        elif self.selected and key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
-            n = 10 if event.modifiers() & Qt.ShiftModifier else 1
-            dx = n * ((key == Qt.Key_Right) - (key == Qt.Key_Left))
-            dy = n * ((key == Qt.Key_Down) - (key == Qt.Key_Up))
-            m = self.model
-            if self.tool == "Scale":
-                box = self.crop_rect()
-                m.drag_scale(m.size, "se", dx * 2, dy * 2, self.locked)
-                self.anchor_resize(box)
-            else:
-                m.crop = m.crop.drag("move", dx, dy, m.source)
-            self.refresh()
-            self.edited.emit()
+    def nudge(self, dx, dy):
+        m = self.model
+        if self.tool == "Scale":
+            box = self.crop_rect()
+            m.drag_scale(m.size, "se", dx * 2, dy * 2, self.locked)
+            self.anchor_resize(box)
         else:
-            super().keyPressEvent(event)
+            m.crop = m.crop.drag("move", dx, dy, m.source)
+        self.refresh()
+        self.edited.emit()

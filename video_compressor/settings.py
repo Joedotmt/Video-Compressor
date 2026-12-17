@@ -14,6 +14,7 @@ class Settings(QWidget):
     def __init__(self, editor):
         super().__init__()
         self.editor = editor
+        self.device = None
         self.size_error = ""
         self.target = field("Target size in MB", 125)
         self.width_input = field("Output width", 125)
@@ -95,8 +96,16 @@ class Settings(QWidget):
         self.tune.addItem("None", "")
         for value in TUNES[codec]:
             self.tune.addItem(value.capitalize(), value)
-        self.tune.setEnabled(not av1)
+        self.set_device(self.device)
         self.changed.emit()
+
+    def set_device(self, device):
+        self.device = device
+        self.preset.setEnabled(not device)
+        self.tune.setEnabled(not device and self.codec.currentData() != "libaom-av1")
+        hint = "GPU encoding uses hardware defaults." if device else ""
+        self.preset.setToolTip(hint)
+        self.tune.setToolTip(hint)
 
     def reset_advanced(self):
         self.codec.setCurrentIndex(0)
@@ -159,7 +168,9 @@ class Settings(QWidget):
         info = [f"{timecode(job.duration)} output", f"Crop {crop.w} × {crop.h} at {crop.x}, {crop.y}"]
         if editor.cuts.ranges:
             info.append(f"{len(job.ranges)} kept segment" + ("s" if len(job.ranges) != 1 else ""))
-        if job.codec == "libaom-av1":
+        if self.device:
+            info.append(self.device.label)
+        elif job.codec == "libaom-av1":
             info.append("AV1 encoding can be slow")
         self.summary.setText("    ·    ".join(info))
         return job

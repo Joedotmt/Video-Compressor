@@ -14,11 +14,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit
+from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPushButton
 
 from video_compressor.__main__ import configure_file_picker
+from video_compressor.devices import Device, RenderDevices
 from video_compressor.encoder import command, ffmpeg
 from video_compressor.model import Crop, Cuts, Segment, Source
+from video_compressor.preferences import Preferences
+from video_compressor.shortcuts import Bindings, DEFAULT_TEXT
 from video_compressor.timeline import Timeline
 from video_compressor.widgets import apply_theme
 from video_compressor.window import Window
@@ -172,7 +175,8 @@ class DesktopTests(QtTests):
         self.assertTrue(condition(), self.w.logs.toPlainText())
 
     def setUp(self):
-        self.w = Window()
+        self.config = self.folder / self._testMethodName
+        self.w = Window(self.config)
         self.w.resize(1150, 795)
         self.w.show()
         self.w.tabs.setCurrentIndex(1)
@@ -191,6 +195,129 @@ class DesktopTests(QtTests):
         self.w.close()
         self.w.deleteLater()
         QTest.qWait(10)
+
+    def test_edit_shortcuts_from_settings(self):
+        w, e = self.w, self.e
+        w.devices.finished.emit([], "")
+        e.timeline.setFocus()
+        e.seek(25)
+        opened = []
+
+        def edit():
+            dialog = self.app.activeModalWidget()
+            opened.append(isinstance(dialog, Preferences))
+            dialog.toggle.click()
+            dialog.text.selectAll()
+            QTest.keyClicks(dialog.text, "mark_in = K")
+            dialog.text.appendPlainText("mark_out = Ctrl+L\nsettings = F2\nopen = \n")
+            dialog.accept()
+            if dialog.isVisible():
+                dialog.reject()
+
+        QTimer.singleShot(30, edit)
+        QTest.keyClick(e.timeline, Qt.Key_F1)
+        self.assertEqual(opened, [True])
+        self.assertFalse(e.cuts.ranges)
+        w.activateWindow()  # The offscreen plugin has no window manager to restore focus.
+        self.wait(lambda: self.app.activeWindow() == w)
+        e.timeline.setFocus()
+        QTest.keyClick(e.timeline, Qt.Key_I)
+        self.assertFalse(e.cuts.ranges)
+        QTest.keyClick(e.timeline, Qt.Key_K)
+        e.seek(75)
+        QTest.keyClick(e.timeline, Qt.Key_L, Qt.ControlModifier)
+        self.assertEqual(e.cuts.kept(), [(25, 75)])
+        self.assertIn("Set In (K)", [btn.text() for btn in e.findChildren(QPushButton)])
+        self.assertFalse(w.shortcuts["open"].keys())
+        self.assertEqual(w.shortcuts["settings"].keys()[0].toString(), "F2")
+        e.crop_fields[2].setFocus()
+        QTest.keyClick(e.crop_fields[2], Qt.Key_K)
+        self.assertEqual(e.cuts.kept(), [(25, 75)])
+        restored = Window(self.config)
+        self.assertEqual(restored.editor.bindings.label("mark_in"), "K")
+        restored.close()
+        restored.deleteLater()
+
+    def test_shortcut_file_validation_cancel_and_external_edits(self):
+        w = self.w
+        w.devices.finished.emit([], "")
+        dialog = Preferences(w, w.devices, w.shortcuts_path, w.editor.bindings)
+        dialog.show()
+        dialog.toggle.click()
+        self.assertEqual(w.shortcuts_path.read_text(), DEFAULT_TEXT)
+        dialog.text.setPlainText("mark_in = O")
+        dialog.accept()
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("mark_out", dialog.warning.text())
+        self.assertEqual(w.shortcuts_path.read_text(), DEFAULT_TEXT)
+        dialog.text.setPlainText("mark_in = L")
+        w.shortcuts_path.write_text("mark_in = K")
+        dialog.accept()
+        self.assertIn("changed on disk", dialog.warning.text())
+        dialog.reject()
+        self.assertEqual(w.shortcuts_path.read_text(), "mark_in = K")
+        self.assertEqual(w.editor.bindings.label("mark_in"), "I")
+        other = Preferences(w, w.devices, w.shortcuts_path, w.editor.bindings)
+        w.shortcuts_path.write_text("mark_in = M")
+        other.accept()
+        self.assertEqual(other.bindings.label("mark_in"), "M")
+
+    def test_custom_pan_and_direction_shortcuts(self):
+        w, e = self.w, self.e
+        w.apply_bindings(Bindings("play = Ctrl+P\nright = L\nfast_right = Shift+L"))
+        e.timeline.setFocus()
+        QTest.keyClick(e.timeline, Qt.Key_L)
+        self.assertEqual(e.timeline.playhead, 25)
+        e.model.crop = Crop(10, 10, 80, 60)
+        e.tool("Crop")
+        QTest.keyClick(e.canvas, Qt.Key_L, Qt.ShiftModifier)
+        self.assertEqual(e.model.crop.x, 20)
+        self.assertEqual(e.timeline.playhead, 25)
+        with patch.object(e, "play") as play:
+            QTest.keyPress(e.canvas, Qt.Key_P, Qt.ControlModifier)
+            self.assertTrue(e.canvas.space)
+            e.canvas.panned = True
+            QTest.keyRelease(e.canvas, Qt.Key_P)
+            self.assertFalse(e.canvas.space)
+            play.assert_not_called()
+            QTest.keyClick(e.canvas, Qt.Key_P, Qt.ControlModifier)
+            play.assert_called_once()
+
+    def test_render_device_selection_and_codec_guard(self):
+        w = self.w
+        card = Device("slot-1", "GPU 1", "vaapi", "/dev/dri/renderD135", ("libx264", "libx265"))
+        w.devices.finished.emit([card], "")
+        dialog = Preferences(w, w.devices, w.shortcuts_path, w.editor.bindings)
+        self.assertEqual(dialog.device.currentData(), "")
+        dialog.device.setCurrentIndex(1)
+        self.assertIn("H.265", dialog.hint.text())
+        self.assertNotIn("AV1", dialog.hint.text())
+        dialog.accept()
+        self.assertEqual(RenderDevices(self.config).selected, card.identity)
+        self.assertEqual(w.devices.current, card)
+        self.assertFalse(w.settings.preset.isEnabled())
+        self.assertFalse(w.settings.tune.isEnabled())
+        path = self.folder / "gpu.mp4"
+        with patch.object(w.runner, "render") as render:
+            self.dialog(path)
+            args = render.call_args.args[2]
+            self.assertIn("h264_vaapi", args)
+            self.assertIn(card.selector, args)
+            self.assertNotIn("-preset", args)
+            self.assertIn("format=nv12,hwupload", args[args.index("-vf") + 1])
+            w.busy(None)
+        w.settings.codec.setCurrentIndex(2)
+        self.assertIsNone(w.validate())
+        self.assertIn("AV1", w.status.text())
+        self.assertFalse(w.export_button.isEnabled())
+        w.devices.finished.emit([], "")
+        self.assertIn("unavailable", w.status.text())
+        w.devices.choose("")
+        self.assertTrue(w.export_button.isEnabled())
+        self.assertTrue(w.settings.preset.isEnabled())
+        self.assertFalse(w.settings.tune.isEnabled())
+        w.settings.codec.setCurrentIndex(0)
+        self.assertTrue(w.settings.tune.isEnabled())
 
     def test_frame_stepping_and_final_scrub_position(self):
         e = self.e

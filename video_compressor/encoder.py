@@ -136,14 +136,17 @@ def tempo(speed):
     return ",".join(f"atempo={f:.12g}" for f in factors)
 
 
-def command(job, path):
+def command(job, path, device=None):
     """Seek straight to a single selection. Join multiple kept ranges in source order."""
+    if device and job.codec not in device.codecs:
+        raise ValueError("This GPU cannot encode the current codec. Change codec or choose CPU in Settings.")
+    filters = job.filters + (device.upload if device else "")
     audio = bool(job.audio_bps)
     af = tempo(job.speed)
     if len(job.ranges) == 1:
         start, end = job.ranges[0]
         args = ["-ss", str(start)] if start else []
-        args += ["-t", str(end - start), "-i", str(path), "-map", "0:V:0", "-vf", job.filters]
+        args += ["-t", str(end - start), "-i", str(path), "-map", "0:V:0", "-vf", filters]
         if audio:
             args += ["-map", "0:a:0"]
             if af:
@@ -162,21 +165,25 @@ def command(job, path):
                 graph.append(f"[a{i}]a{trim},asetpts=PTS-STARTPTS[at{i}]")
                 join += f"[at{i}]"
         graph.append(f"{join}concat=n={n}:v=1:a={int(audio)}[video]" + ("[audio]" if audio else ""))
-        graph.append(f"[video]{job.filters}[outv]")
+        graph.append(f"[video]{filters}[outv]")
         if audio:
             graph.append(f"[audio]{af or 'anull'}[outa]")
         args = ["-i", str(path), "-filter_complex", ";".join(graph), "-map", "[outv]"]
         if audio:
             args += ["-map", "[outa]"]
-    args += ["-c:v", job.codec, "-pix_fmt", "yuv420p", "-b:v", str(job.video_bps)]
-    if job.codec == "libaom-av1":
-        args += ["-cpu-used", job.preset, "-row-mt", "1"]
+    if device:
+        args = device.input_options + args + device.encoder_options(job.codec)
     else:
-        args += ["-preset", job.preset]
-        if job.tune:
-            args += ["-tune", job.tune]
-        if job.codec == "libx265":
-            args += ["-tag:v", "hvc1"]
+        args += ["-c:v", job.codec, "-pix_fmt", "yuv420p"]
+        if job.codec == "libaom-av1":
+            args += ["-cpu-used", job.preset, "-row-mt", "1"]
+        else:
+            args += ["-preset", job.preset]
+            if job.tune:
+                args += ["-tune", job.tune]
+    args += ["-b:v", str(job.video_bps)]
+    if job.codec == "libx265":
+        args += ["-tag:v", "hvc1"]
     args += ["-c:a", "aac", "-b:a", str(job.audio_bps)] if audio else ["-an"]
     return args + ["-map_chapters", "-1", "-movflags", "+faststart"]
 

@@ -3,19 +3,22 @@ from pathlib import Path
 import tempfile
 import time
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer, QtSvg
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel,
                                QMessageBox, QPlainTextEdit, QProgressBar, QStackedWidget,
                                QTabBar, QVBoxLayout, QWidget)
 
+from .devices import CODECS, RenderDevices
 from .editor import Editor
 from .encoder import command, preview_command
 from .header import FramedWindow, HeaderBar
 from .model import timecode
+from .preferences import Preferences
 from .process import MediaProcess
 from .settings import Settings
+from .shortcuts import Bindings, read_shortcuts
 from .widgets import button, flexible_label, row
 
 TITLE = "Video Compressor"
@@ -48,7 +51,7 @@ class DropZone(QFrame):
         logo.setPixmap(icon.pixmap(QSize(72, 72)))
         layout.addWidget(logo)
         layout.addWidget(QLabel("Drop a video here", objectName="title", alignment=Qt.AlignCenter))
-        layout.addWidget(button("Choose Video…", choose, "Open a video (Ctrl+O)"), alignment=Qt.AlignCenter)
+        layout.addWidget(button("Choose Video…", choose, binding="open"), alignment=Qt.AlignCenter)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -56,7 +59,7 @@ class DropZone(QFrame):
 
 
 class Window(FramedWindow):
-    def __init__(self):
+    def __init__(self, config_dir=None):
         super().__init__()
         self.setWindowIcon(application_icon())
         self.resize(1150, 795)
@@ -90,8 +93,8 @@ class Window(FramedWindow):
         self.tabs.addTab("Trim && Crop")
         self.tabs.setDrawBase(False)
         self.tabs.setExpanding(False)
-        self.open_button = button("Choose Video…", self.choose, "Open a video (Ctrl+O)")
-        self.export_button = button("Export…", self.export, "Choose save location and export (Ctrl+E)")
+        self.open_button = button("Choose Video…", self.choose, binding="open")
+        self.export_button = button("Export…", self.export, binding="export")
         self.export_button.setObjectName("primary")
         self.export_button.setEnabled(False)
         self.cancel = button("Cancel", lambda: self.runner.cancel())
@@ -118,15 +121,29 @@ class Window(FramedWindow):
         self.reveal.hide()
         layout.addWidget(row(self.status, self.bar, self.reveal,
                              button("Processing Details", self.log_dialog.show),
-                             button("Keyboard Shortcuts", self.shortcuts), name="footer"))
+                             button("Settings", self.show_settings, binding="settings"), name="footer"))
         self.editor.changed.connect(self.dirty)
         self.editor.size_changed.connect(self.settings.sync_size)
         self.editor.notice.connect(self.message)
         self.editor.make_preview.connect(self.make_preview)
         self.settings.changed.connect(self.dirty)
-        QShortcut("Ctrl+O", self, activated=self.choose)
-        QShortcut("Ctrl+E", self, activated=self.export)
-        QShortcut("F1", self, activated=self.shortcuts)
+        self.shortcuts = {}
+        for name, callback in (("open", self.choose), ("export", self.export), ("settings", self.show_settings)):
+            shortcut = QShortcut(self)
+            shortcut.activated.connect(callback)
+            self.shortcuts[name] = shortcut
+        config_dir = config_dir or Path(QStandardPaths.writableLocation(QStandardPaths.AppConfigLocation))
+        self.shortcuts_path = config_dir / "shortcuts.txt"
+        try:
+            bindings = Bindings(read_shortcuts(self.shortcuts_path))
+        except (OSError, ValueError):
+            bindings = Bindings()
+            self.message("Using default shortcuts. Check shortcuts.txt in Settings.", True)
+        self.apply_bindings(bindings)
+        self.devices = RenderDevices(config_dir)
+        self.devices.changed.connect(self.device_changed)
+        if self.devices.selected:
+            self.devices.refresh()
         self.resize(min(self.width(), self.screen().availableGeometry().width()),
                     min(self.height(), self.screen().availableGeometry().height() - 50))
 
@@ -155,6 +172,13 @@ class Window(FramedWindow):
             return None
         try:
             job = self.settings.validate()
+            device = self.devices.current
+            if self.devices.selected and self.devices.scanning:
+                raise ValueError("Checking the saved GPU…")
+            if self.devices.selected and not device:
+                raise ValueError("The saved GPU is unavailable. Choose a render device in Settings.")
+            if device and job.codec not in device.codecs:
+                raise ValueError(f"This GPU cannot encode {CODECS[job.codec]}. Change codec or choose CPU in Settings.")
             w, h = job.size
             self.message(f"MP4   ·   {w} × {h}   ·   {job.fps:.5g} fps   ·   {timecode(job.duration)}   ·   "
                          f"{job.video_bps / 1000:,.0f} kbps")
@@ -233,7 +257,7 @@ class Window(FramedWindow):
             if path.suffix.lower() != ".mp4":
                 self.message("Use an .mp4 filename.", True)
             else:
-                self.render(path, command(job, self.path), job.duration)
+                self.render(path, command(job, self.path, self.devices.current), job.duration)
         dialog.deleteLater()
 
     def make_preview(self):
@@ -255,7 +279,10 @@ class Window(FramedWindow):
     def render(self, path, args, duration, preview=False):
         self.busy("Creating preview" if preview else "Exporting")
         try:
-            self.runner.render(self.path, path, args, duration)
+            device = None if preview else self.devices.current
+            if device:
+                self.logs.appendPlainText(f"Render device — {device.label}")
+            self.runner.render(self.path, path, args, duration, device.environment if device else None)
         except (OSError, RuntimeError, ValueError) as exc:
             self.finished(None, str(exc))
 
@@ -323,29 +350,19 @@ class Window(FramedWindow):
         self.previews.cleanup()
         super().closeEvent(event)
 
-    def shortcuts(self):
-        QMessageBox.information(self, "Keyboard Shortcuts", """Ctrl+O    Open video
-Ctrl+E    Choose export location
-F1           Keyboard shortcuts
+    def apply_bindings(self, bindings):
+        self.editor.bindings = bindings
+        for action, shortcut in self.shortcuts.items():
+            shortcut.setKeys(bindings.keys[action])
+        bindings.update_buttons(self)
 
-Trim & Crop
-I / O       Set In / Out at playhead
-B            Split segment
-Delete    Delete selected segment
-Space     Play or pause
-, / .         Previous or next frame
-← / →     Seek one second, Shift for five
-Home / End    Start or end of video
-+ / −       Zoom timeline    \\   Fit timeline
-Alt+wheel    Zoom around pointer
-Middle-drag or wheel    Pan timeline
+    def device_changed(self):
+        self.settings.set_device(self.devices.current)
+        self.validate()
 
-Preview
-V / S / H    Crop, scale or hand
-Z    Fit preview    Wheel    Zoom
-Space-drag or middle-drag    Pan
-Shift-drag    Scale proportionally
-Arrows on rectangle    Move crop or resize
-Escape / Enter    Deselect or select rectangle
-
-Time fields accept seconds or HH:MM:SS.mmm.""")
+    def show_settings(self):
+        self.editor.player.pause()
+        dialog = Preferences(self, self.devices, self.shortcuts_path, self.editor.bindings)
+        if dialog.exec():
+            self.apply_bindings(dialog.bindings)
+        dialog.deleteLater()

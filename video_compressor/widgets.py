@@ -17,9 +17,11 @@ def transport_icon(path):
     return QIcon(pixmap)
 
 
-def button(text, action, tip=""):
+def button(text, action, tip="", *, binding=None):
     widget = QPushButton(text)
     widget.clicked.connect(action)
+    if binding:
+        widget.setProperty("binding", binding)
     widget.setToolTip(tip)
     return widget
 

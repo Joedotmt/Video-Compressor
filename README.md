@@ -30,7 +30,26 @@ The app uses the FFmpeg binary supplied by `imageio-ffmpeg` on supported platfor
 3. **V** crops, **S** scales, **H** pans and **Z** fits the preview. Hold Shift to scale proportionally. Viewing zoom is independent of the output dimensions. Times accept seconds or `HH:MM:SS.mmm`. Numeric settings accept arithmetic. Frame snapping uses the source's nominal frame rate, so frame stepping is approximate on variable-frame-rate footage.
 4. Choose **Export…** or press **Ctrl+E** and select an MP4 destination. Encoding starts after the save dialog. It uses a temporary file in that folder and replaces the destination only on success. The source cannot be the destination. Target sizes are approximate.
 
-**Space** toggles playback. **,** and **.** step by frame. Use **+**, **−** and **\\** to zoom or fit the timeline. Press **F1** for more shortcuts. **Create preview** generates a temporary, lower-resolution copy with frequent keyframes for easier seeking. Preview volume and mute do not affect exported audio. Exports always use the original file.
+**Space** toggles playback. **,** and **.** step by frame. Use **+**, **−** and **\\** to zoom or fit the timeline. **Create preview** generates a temporary, lower-resolution copy with frequent keyframes for easier seeking. Preview volume and mute do not affect exported audio. Exports always use the original file.
+
+## Settings
+
+Open **Settings** from the bottom bar or press **F1** or **Ctrl+,**.
+
+**Render device** defaults to CPU. The app tests each GPU in the background with the configured FFmpeg executable. Select a device to see which codecs worked, then click **Save** to remember it. Use **Rescan** after changing drivers or connecting a GPU. If a saved GPU is unavailable or cannot encode the selected codec, choose another device or codec before exporting.
+
+GPU acceleration applies to the video encoder. Trimming, cropping, scaling and audio processing still use the CPU. Hardware encoders use their own defaults for preset and tune. Available choices depend on your FFmpeg build, drivers and hardware. The app checks VA-API on Linux, NVENC through `nvidia-smi`, AMF and Quick Sync on Windows, and VideoToolbox on macOS.
+
+**Open shortcuts.txt** creates the file in your user configuration directory and opens it inside Settings. On Linux the default path is `~/.config/Video Compressor/shortcuts.txt`. You can also choose **Open externally**, edit the file, then click **Reload**. **Save** checks for conflicts and applies changes immediately. **Restore defaults** resets the text before saving.
+
+```text
+# Use one key or key combination per shortcut. Separate alternatives with |.
+mark_in = K
+mark_out = Ctrl+L | O
+split =
+```
+
+A blank value disables an action. Omitted actions retain their defaults. If the file contains an error at startup, the app uses default shortcuts and leaves the file intact.
 
 ## Tests
 

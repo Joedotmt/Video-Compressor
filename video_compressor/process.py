@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from .encoder import ffmpeg, metadata
 
@@ -26,12 +26,16 @@ class MediaProcess(QObject):
         self.timeout = QTimer(self, singleShot=True)
         self.timeout.timeout.connect(lambda: self.cancel("Reading the video timed out."))
 
-    def _start(self, program, args):
+    def _start(self, program, args, environment=None):
         self.stdout = bytearray()
         self.error = ""
         self.last_log = ""
         self.busy = True
         self.log.emit(f"{program} " + " ".join(args))
+        env = QProcessEnvironment.systemEnvironment()
+        for key, value in (environment or {}).items():
+            env.insert(key, value)
+        self.process.setProcessEnvironment(env)
         self.process.start(program, args)
 
     def probe(self, path):
@@ -41,7 +45,7 @@ class MediaProcess(QObject):
         self._start(os.environ.get("FFPROBE", "ffprobe"), [
             "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)])
 
-    def render(self, path, destination, args, duration):
+    def render(self, path, destination, args, duration, environment=None):
         if destination.resolve() == path.resolve() or (destination.exists() and destination.samefile(path)):
             raise ValueError("Choose a different file so the original video is preserved.")
         program = ffmpeg()
@@ -52,7 +56,7 @@ class MediaProcess(QObject):
             self.temp = Path(temp.name)
         self._start(program, ["-hide_banner", "-nostdin", "-y", "-nostats", "-abort_on",
                               "empty_output_stream", "-progress", "pipe:1",
-                              *args, str(self.temp)])
+                              *args, str(self.temp)], environment)
 
     def cancel(self, message="Cancelled."):
         if self.busy:
