@@ -8,7 +8,7 @@ from .encoder import ffmpeg
 
 class Waveform(QProcess):
     updated = Signal()
-    unavailable = Signal()
+    complete = Signal()
     SAMPLE_RATE = 48_000
     MAX_PEAKS = 2_000_000
     GROUP = 8
@@ -28,7 +28,7 @@ class Waveform(QProcess):
         self.errorOccurred.connect(self._error)
         self.setStandardErrorFile(QProcess.nullDevice())
 
-    def load(self, path):
+    def load(self, path, index):
         # Pad delayed audio to the video's time origin. Measure all channels
         # together so opposite-phase stereo signals don't cancel in a downmix.
         filters = (f"aresample={self.SAMPLE_RATE}:async=1:first_pts=0,"
@@ -38,10 +38,10 @@ class Waveform(QProcess):
         try:
             program = ffmpeg()
         except (RuntimeError, OSError):
-            self.unavailable.emit()
+            self.complete.emit()
             return
         self.start(program, ["-nostdin", "-v", "error", "-filter_threads", "1", "-threads", "1",
-                             "-i", str(path), "-map", "0:a:0", "-t", str(self.duration),
+                             "-i", str(path), "-map", f"0:a:{index}", "-t", str(self.duration),
                              "-af", filters, "-f", "null", "-"])
 
     @property
@@ -80,14 +80,13 @@ class Waveform(QProcess):
     def _done(self, code, status):
         self._read(final=True)
         self.refresh.stop()
-        if code or status == QProcess.CrashExit or not self.levels[0]:
-            self.unavailable.emit()
-        else:
-            self.updated.emit()
+        if code or status == QProcess.CrashExit:
+            self.levels = [bytearray()]
+        self.complete.emit()
 
     def _error(self, error):
         if error == QProcess.FailedToStart:
-            self.unavailable.emit()
+            self.complete.emit()
 
     def columns(self, offset, pixels_per_second, width):
         """Yield one peak per visible pixel, anchored to the source timeline."""

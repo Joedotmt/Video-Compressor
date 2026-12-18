@@ -1,24 +1,69 @@
 """One painted timeline with a frame-based playhead and a resizable navigator."""
 import math
 
-from PySide6.QtCore import QLine, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QLine, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QCheckBox, QScrollBar, QWidget
 
 from .model import clamp, nearest, timecode
 from .waveform import Waveform
 
 
+class AudioRow(QCheckBox):
+    """The checkbox controls export only. The waveform always shows the source."""
+
+    def __init__(self, parent, track):
+        super().__init__(parent)
+        self.track = track
+        self.waveform = None
+        self.cache = None
+        self.finished = False
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setChecked(track.index == 0)
+        name = track.title or track.language
+        number = track.index + 1
+        self.label = f"{number} · {name}" if name else f"Audio {number}"
+        description = f"Export audio track {number}"
+        if name:
+            description += f" · {name}"
+        self.setAccessibleName(description)
+        self.setToolTip(f"{description} · {track.kbps} kbps")
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def refresh(self):
+        self.cache = None
+        self.parentWidget().update()
+
+    def done(self):
+        self.finished = True
+        self.refresh()
+        self.parentWidget().start_next_waveform()
+
+    def stop(self):
+        if self.waveform:
+            self.waveform.close()
+        self.hide()
+        self.deleteLater()
+
+
 class Timeline(QWidget):
     seek = Signal(int, bool)  # frame, final
     changed = Signal()
-    gutter = 56
+    audio_changed = Signal()
     track_top = 34
-    audio_height = 40
+    gap = 3
 
     def __init__(self):
         super().__init__()
-        self.waveform = None
+        self.audio_rows = []
+        self.gutter = 56
+        self.track_scroll = QScrollBar(Qt.Vertical, self)
+        self.track_scroll.setAccessibleName("Scroll audio tracks")
+        self.track_scroll.setFocusPolicy(Qt.TabFocus)
+        self.track_scroll.valueChanged.connect(self._position_rows)
+        self.track_scroll.hide()
         self._layout_tracks()
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
@@ -30,44 +75,100 @@ class Timeline(QWidget):
         self.playhead = 0
 
     def reset(self, source, cuts, path=None):
-        self.stop_waveform()
+        self.clear_audio()
         self.source, self.cuts = source, cuts
         self.playhead = 0
         self.drag = None
         self.zoom, self.offset = 1, 0
-        if source.audio_kbps and path is not None:
-            self.waveform = Waveform(self, source.duration)
-            self.waveform.updated.connect(self._waveform_updated)
-            self.waveform.unavailable.connect(self.stop_waveform)
-            self.waveform.load(path)
+        self.path = path
+        self.gutter = 56
+        for track in source.audio_tracks:
+            row = AudioRow(self, track)
+            self.gutter = max(self.gutter, min(160, row.fontMetrics().horizontalAdvance(row.label) + 44))
+            row.toggled.connect(self._audio_toggled)
+            self.audio_rows.append(row)
+        for row in self.audio_rows:
+            text = row.fontMetrics().elidedText(row.label, Qt.ElideRight, self.gutter - 39)
+            row.setText(text.replace("&", "&&"))
+        self.track_scroll.setValue(0)
         self._layout_tracks()
+        self.updateGeometry()
+        self.update()
+        self.next_track = 0
+        if path is not None:
+            # Limit parallel FFmpeg processes on sources with many tracks.
+            for _ in range(min(3, len(self.audio_rows))):
+                self.start_next_waveform()
+
+    def start_next_waveform(self):
+        if self.next_track < len(self.audio_rows):
+            row = self.audio_rows[self.next_track]
+            self.next_track += 1
+            row.waveform = Waveform(row, self.source.duration)
+            row.waveform.updated.connect(row.refresh)
+            row.waveform.complete.connect(row.done)
+            row.waveform.load(self.path, row.track.index)
+
+    def clear_audio(self):
+        rows, self.audio_rows = self.audio_rows, []
+        self.visible_rows = []
+        for row in rows:
+            row.stop()
+
+    @property
+    def selected_audio(self):
+        return tuple(row.track.index for row in self.audio_rows if row.isChecked())
+
+    def select_audio(self, indices):
+        for row in self.audio_rows:
+            with QSignalBlocker(row):
+                row.setChecked(row.track.index in indices)
+        self._audio_toggled()
+
+    def _audio_toggled(self):
+        self.audio_changed.emit()
         self.update()
 
+    def sizeHint(self):
+        count = len(self.audio_rows)
+        height = 112 if not count else 141 if count == 1 else 98 + min(4, count) * 35
+        return QSize(0, height)
+
     def _layout_tracks(self):
-        self.video_bottom = 66 if self.waveform else 80
-        self.audio_top = self.video_bottom + 3
-        self.track_bottom = self.audio_top + self.audio_height if self.waveform else self.video_bottom
-        self.setFixedHeight(self.track_bottom + 32)
-        self.wave_cache = None
+        count = len(self.audio_rows)
+        self.setMinimumHeight(141 if count else 112)
+        self.setMaximumHeight(self.sizeHint().height())
+        # Use shorter rows before introducing a scrollbar on small screens.
+        compact = count > 1 and self.height() < 98 + min(count, 3) * 27
+        self.video_bottom = 54 if compact else 66 if count else 80
+        self.audio_top = self.video_bottom + self.gap
+        self.track_bottom = self.height() - (26 if compact else 32)
+        space = self.track_bottom - self.video_bottom
+        row_height = max(21 if compact else 27, self.fontMetrics().height() + self.gap)
+        visible = min(count, max(1, space // row_height))
+        self.audio_height = space // max(visible, 1) - self.gap if count else 0
+        self.track_scroll.setRange(0, count - visible)
+        self.track_scroll.setPageStep(visible)
+        self.track_scroll.setVisible(count > visible)
+        self._position_rows()
 
-    def stop_waveform(self):
-        if self.waveform:
-            process = self.waveform
-            self.waveform = None
-            process.updated.disconnect(self._waveform_updated)
-            process.unavailable.disconnect(self.stop_waveform)
-            process.close()
-            process.deleteLater()
-            self._layout_tracks()
-            self.update()
-
-    def _waveform_updated(self):
-        self.wave_cache = None
+    def _position_rows(self):
+        width = self.track_scroll.sizeHint().width()
+        self.track_scroll.setGeometry(self.width() - width, self.audio_top, width, self.track_bottom - self.audio_top)
+        first = self.track_scroll.value()
+        self.visible_rows = self.audio_rows[first:first + self.track_scroll.pageStep()]
+        for i, row in enumerate(self.audio_rows):
+            if row in self.visible_rows:
+                y = self.audio_top + (i - first) * (self.audio_height + self.gap)
+                row.setGeometry(9, y, self.gutter - 12, self.audio_height)
+                row.show()
+            else:
+                row.hide()
         self.update()
 
     @property
     def viewport(self):
-        return max(1, self.width() - self.gutter - 8)
+        return max(1, self.width() - self.gutter - (8 if self.track_scroll.isHidden() else self.track_scroll.width() + 4))
 
     @property
     def pps(self):
@@ -95,25 +196,29 @@ class Timeline(QWidget):
         self.pan(seconds * self.pps - anchor)
 
     def resizeEvent(self, event):
-        if self.source and event.oldSize().width() > self.gutter + 8:
-            self.pan(self.offset * self.viewport / (event.oldSize().width() - self.gutter - 8))
+        old_width = event.oldSize().width() - (self.width() - self.viewport)
+        self._layout_tracks()
+        if self.source and old_width > 0:
+            self.pan(self.offset * self.viewport / old_width)
 
     def nav(self):
         w = max(38, self.viewport / self.zoom)
         fraction = self.offset / (self.viewport * (self.zoom - 1)) if self.zoom > 1 else 0
-        return QRectF(self.gutter + fraction * (self.viewport - w), self.track_bottom + 12, w, 14)
+        top = min(self.track_bottom + 12, self.height() - 18)
+        return QRectF(self.gutter + fraction * (self.viewport - w), top, w, 14)
 
-    def _draw_waveform(self, p, width):
+    def _draw_waveform(self, p, width, row):
         if width <= 0:
             return
-        key = (width, self.pps, self.offset)
-        if self.wave_cache is None or self.wave_cache[0] != key:
+        key = (width, self.audio_height, self.pps, self.offset)
+        if row.cache is None or row.cache[0] != key:
             image = QPixmap(width, self.audio_height)
             image.fill(QColor("#213b39"))
             mid = self.audio_height // 2
             with QPainter(image) as wave:
                 # Distinguish unprocessed audio from a decoded silent passage.
-                ready = clamp(math.ceil(self.waveform.decoded_seconds * self.pps - self.offset), 0, width)
+                seconds = row.waveform.decoded_seconds if row.waveform else 0
+                ready = clamp(math.ceil(seconds * self.pps - self.offset), 0, width)
                 wave.fillRect(ready, 0, width - ready, self.audio_height, QColor("#293233"))
                 wave.setPen(QPen(QColor("#5c7072"), 1, Qt.DotLine))
                 wave.drawLine(ready, mid, width, mid)
@@ -121,14 +226,21 @@ class Timeline(QWidget):
                 wave.drawLine(0, mid, ready, mid)
                 wave.setPen(QColor("#73d4b8"))
                 bars = []
-                for x, peak in enumerate(self.waveform.columns(self.offset, self.pps, width)):
+                columns = row.waveform.columns(self.offset, self.pps, width) if row.waveform else ()
+                for x, peak in enumerate(columns):
                     if peak:
                         height = max(1, round(peak * (mid - 2) / 255))
                         bars.append(QLine(x, mid - height, x, mid + height))
                 if bars:
                     wave.drawLines(bars)
-            self.wave_cache = (key, image)
-        p.drawPixmap(self.gutter, self.audio_top, self.wave_cache[1])
+                if row.finished and not row.waveform.levels[0]:
+                    wave.setPen(QColor("#bdbdbd"))
+                    wave.drawText(image.rect(), Qt.AlignCenter, "Waveform unavailable")
+            row.cache = (key, image)
+        if not row.isChecked():
+            p.setOpacity(.64)
+        p.drawPixmap(self.gutter, row.y(), row.cache[1])
+        p.setOpacity(1)
 
     def paintEvent(self, event):
         if not self.source:
@@ -139,15 +251,15 @@ class Timeline(QWidget):
             p.setPen(QColor("#afafaf"))
             video_height = self.video_bottom - self.track_top
             p.drawText(0, self.track_top, self.gutter, video_height, Qt.AlignCenter, "Video")
-            if self.waveform:
-                p.drawText(0, self.audio_top, self.gutter, self.audio_height, Qt.AlignCenter, "Audio")
+            if self.audio_rows:
+                p.drawText(0, 0, self.gutter, 28, Qt.AlignCenter, "Export")
             p.setClipRect(self.gutter, 0, self.viewport + 6, self.height())
             p.fillRect(self.gutter, 0, self.viewport + 6, 28, QColor("#222222"))
             self._ruler(p)
             width = max(0, min(self.viewport, math.ceil(self.x(self.source.frames)) - self.gutter))
             p.fillRect(self.gutter, self.track_top, width, video_height, QColor("#373a40"))
-            if self.waveform:
-                self._draw_waveform(p, width)
+            for row in self.visible_rows:
+                self._draw_waveform(p, width, row)
             for i, segment in enumerate(self.cuts.ranges):
                 left, right = self.x(segment.start), self.x(segment.end)
                 if right < self.gutter or left > self.width():
@@ -156,9 +268,9 @@ class Timeline(QWidget):
                 rect = QRectF(max(-12, left), self.track_top,
                               min(self.width() + 12, right) - max(-12, left), video_height)
                 p.fillRect(rect, QColor("#744348" if self.cuts.remove else "#345a92"))
-                if self.waveform:
-                    tint = QColor(201, 69, 76, 80) if self.cuts.remove else QColor(68, 128, 232, 65)
-                    p.fillRect(QRectF(rect.left(), self.audio_top, rect.width(), self.audio_height), tint)
+                tint = QColor(201, 69, 76, 80) if self.cuts.remove else QColor(68, 128, 232, 65)
+                for row in self.visible_rows:
+                    p.fillRect(QRectF(rect.left(), row.y(), rect.width(), self.audio_height), tint)
                 p.setPen(QPen(QColor("#b7cdff" if selected else "#88919c"), 2 if selected else 1))
                 p.drawRect(rect)
                 if rect.width() > 42:
@@ -322,5 +434,7 @@ class Timeline(QWidget):
         delta = event.angleDelta().y() or event.angleDelta().x()
         if event.modifiers() & Qt.AltModifier:
             self.zoom_to(self.zoom * (1.25 if delta > 0 else .8), event.position().x() - self.gutter)
+        elif event.position().x() < self.gutter and self.track_scroll.isVisible():
+            self.track_scroll.wheelEvent(event)
         else:
             self.pan(self.offset - delta)

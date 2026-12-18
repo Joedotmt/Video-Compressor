@@ -1,7 +1,7 @@
 import unittest
 from itertools import product
 
-from video_compressor.model import Crop, Cuts, Geometry, Source, Segment, parse_time, timecode
+from video_compressor.model import AudioTrack, Crop, Cuts, Geometry, Source, Segment, parse_time, timecode
 from video_compressor.encoder import command, expression, metadata, plan, tempo
 
 
@@ -75,7 +75,7 @@ class MarkTests(unittest.TestCase):
 
 class GeometryTests(unittest.TestCase):
     def setUp(self):
-        self.source = Source(1920, 1080, 30000 / 1001, 12.21, 10, 128, "h264")
+        self.source = Source(1920, 1080, 30000 / 1001, 12.21, 10, (AudioTrack(0, 128),), "h264")
         self.geometry = Geometry(self.source)
 
     def test_snap_and_time(self):
@@ -119,7 +119,7 @@ class GeometryTests(unittest.TestCase):
                      r_frame_rate="30000/1001", side_data_list=[dict(rotation=-90)])
         data = {"format": {"duration": "2"}, "streams": [video, {"codec_type": "audio"}]}
         s = metadata(data, 1048576)
-        self.assertEqual((s.width, s.height, s.audio_kbps, s.fps), (1080, 1920, 128, 30000 / 1001))
+        self.assertEqual((s.width, s.height, s.audio_tracks[0].kbps, s.fps), (1080, 1920, 128, 30000 / 1001))
 
     def test_budget_and_native_threads(self):
         c = Cuts(self.source.frames)
@@ -135,6 +135,28 @@ class GeometryTests(unittest.TestCase):
         self.assertIn("fps=30000/1001", job.filters)
         self.assertEqual(tempo(.125), "atempo=0.5,atempo=0.5,atempo=0.5")
         self.assertEqual(tempo(10000), "atempo=100,atempo=100")
+
+    def test_audio_stream_order_and_budget(self):
+        data = {"format": {"duration": "10"}, "streams": [
+            dict(codec_type="video", width=1280, height=720, avg_frame_rate="30/1"),
+            dict(codec_type="audio", bit_rate="192000", tags={"handler_name": "SoundHandler"}),
+            dict(codec_type="subtitle"),
+            dict(codec_type="audio", tags={"language": "eng", "BPS": "64000"}),
+            dict(codec_type="audio", tags={"title": "Microphone"}),
+        ]}
+        source = metadata(data, 10 * 1048576)
+        self.assertEqual(source.audio_tracks, (AudioTrack(0, 192), AudioTrack(1, 64, language="eng"),
+                                               AudioTrack(2, 128, "Microphone")))
+
+        def estimate(target):
+            return plan(Geometry(source), Cuts(source.frames), target=target, fps="30", speed="1",
+                        codec="libx264", preset="fast", tune="", audio_kbps="96", audio_indices=(2, 0))
+
+        auto = estimate(None)
+        self.assertEqual([track.index for track in auto.audio_tracks], [0, 2])
+        self.assertEqual(auto.audio_bps, 192000)
+        self.assertEqual(auto.video_bps, int((8388608 - 384000) * .97))
+        self.assertEqual(estimate("10").video_bps, int((8388608 - 192000) * .97))
 
     def test_auto_size_tracks_output_pixels_frames_and_duration(self):
         cuts = Cuts(self.source.frames)

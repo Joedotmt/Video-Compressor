@@ -30,7 +30,9 @@ The app uses the FFmpeg binary supplied by `imageio-ffmpeg` on supported platfor
 3. **V** crops, **S** scales, **H** pans and **Z** fits the preview. Hold Shift to scale proportionally. Scale previews expressions like `1920/2` as you type. Viewing zoom is independent of the output dimensions. Times accept seconds or `HH:MM:SS.mmm`. Frame snapping uses the source's nominal frame rate, so frame stepping is approximate on variable-frame-rate footage.
 4. Choose **Export…** or press **Ctrl+E** and select an MP4 destination. Encoding starts after the save dialog. It uses a temporary file in that folder and replaces the destination only on success. The source cannot be the destination. Target sizes are approximate.
 
-The **Audio** row shows the first source audio track. Its waveform fills in as FFmpeg reads the file. Drag across the waveform to scrub through a marked segment without moving it, and press **I** or **O** to set boundaries. The waveform stays visible when you mute the preview or exclude audio from the export. Videos without an audio track use a single video row.
+Each audio track has its own waveform and **Export** checkbox on the timeline. Only the first track is checked when you open a video. Check any combination to keep those tracks as separate audio streams in the MP4, in source order. The first checked track is the default for playback. Uncheck every track for a silent export. These choices leave preview playback unchanged.
+
+Drag across any waveform to scrub through a marked segment without moving it, and press **I** or **O** to set boundaries. Scroll over the track names to reach additional rows. The sidebar's **Include audio** checkbox switches the selected tracks off and back on together. **Bitrate per track** applies to each checked track, and **Estimated audio size** shows their combined size.
 
 Use **Crop** to choose the area to keep and **Scale** to set the output width and height. The sidebar controls target size, frame rate and audio. Press Enter or click the background to commit an expression. Expand **Advanced options** to choose the codec, encoding preset, tune and playback speed.
 

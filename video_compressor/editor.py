@@ -267,7 +267,7 @@ class Editor(QWidget):
             self.seek(0)
         if self.seek_timer.isActive():
             self.send_seek()
-        if self.source.audio_kbps and not self.audio:
+        if self.source.audio_tracks and not self.audio:
             self.audio = QAudioOutput(self)
             self.set_volume(self.volume.value())
             self.player.setAudioOutput(self.audio)
@@ -453,6 +453,8 @@ class Editor(QWidget):
             return False
         focus = QApplication.focusWidget()
         if isinstance(focus, (QLineEdit, QComboBox)):
+            return False
+        if event.key() == Qt.Key_Space and focus in self.timeline.audio_rows:
             return False
         action = self.bindings.match(event)
         if action == "play":

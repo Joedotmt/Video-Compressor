@@ -33,13 +33,21 @@ def parse_time(text):
 
 
 @dataclass(frozen=True)
+class AudioTrack:
+    index: int  # Audio stream ordinal, as used by FFmpeg's 0:a:N selectors.
+    kbps: int
+    title: str = ""
+    language: str = ""
+
+
+@dataclass(frozen=True)
 class Source:
     width: int
     height: int
     fps: float
     duration: float
     size_mb: float
-    audio_kbps: int
+    audio_tracks: tuple[AudioTrack, ...]
     codec: str
 
     @property

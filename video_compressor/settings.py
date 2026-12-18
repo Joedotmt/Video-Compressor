@@ -32,10 +32,11 @@ class Settings(QWidget):
         self.target.textChanged.connect(lambda: self.auto_target.setChecked(False))
         self.fps = field("Frame rate", 100)
         self.speed = field("Playback speed", 100)
-        self.audio_kbps = field("Audio bitrate", 100)
+        self.audio_kbps = field("Audio bitrate per exported track", 100)
         self.audio = QCheckBox("Include audio")
-        self.audio.toggled.connect(self.audio_kbps.setEnabled)
-        self.audio.toggled.connect(lambda: self.changed.emit())
+        self.audio.setToolTip("Use the checkboxes beside the waveforms to choose which tracks to export.")
+        self.audio.toggled.connect(self.toggle_audio)
+        self.editor.timeline.audio_changed.connect(self.sync_audio)
         self.bitrate = QLabel()
         self.audio_size = QLabel()
         self.audio_size.setToolTip("The audio portion of the estimated file size is independent of video resolution.")
@@ -58,7 +59,7 @@ class Settings(QWidget):
                              button("Reset", self.reset_fps, "Restore the source frame rate"),
                              name="panel", margin=7))
         layout.addWidget(self.panel(self.audio, button("Reset", self.reset_audio), [
-            ("Audio bitrate", self.audio_kbps, "kbps"), ("Estimated audio size", self.audio_size, "")]))
+            ("Bitrate per track", self.audio_kbps, "kbps"), ("Estimated audio size", self.audio_size, "")]))
         layout.addWidget(self.advanced_panel())
         layout.addStretch()
 
@@ -154,11 +155,26 @@ class Settings(QWidget):
         self.speed.setText("1")
 
     def reset_audio(self):
-        rate = self.editor.source.audio_kbps
-        self.audio.setChecked(bool(rate))
-        self.audio.setEnabled(bool(rate))
-        self.audio_kbps.setEnabled(bool(rate))
-        self.audio_kbps.setText(str(rate or 128))
+        tracks = self.editor.source.audio_tracks
+        self.audio.setEnabled(bool(tracks))
+        self.audio_kbps.setText(str(tracks[0].kbps if tracks else 128))
+        self.last_selection = (0,) if tracks else ()
+        self.editor.timeline.select_audio(self.last_selection)
+
+    def toggle_audio(self, enabled):
+        self.editor.timeline.select_audio(self.last_selection if enabled else ())
+
+    def sync_audio(self):
+        timeline = self.editor.timeline
+        selected = timeline.selected_audio
+        if selected:
+            self.last_selection = selected
+        total = len(timeline.audio_rows)
+        with QSignalBlocker(self.audio):
+            self.audio.setChecked(bool(selected))
+            self.audio.setText(f"Include audio ({len(selected)}/{total})" if total > 1 else "Include audio")
+        self.audio_kbps.setEnabled(bool(selected))
+        self.changed.emit()
 
     def reset_fps(self):
         self.fps.setText(f"{self.editor.source.fps:.10f}".rstrip("0").rstrip("."))
@@ -178,7 +194,7 @@ class Settings(QWidget):
             raise ValueError(f"{key} — {editor.errors[key]}")
         target = None if self.auto_target.isChecked() else self.target.text()
         job = plan(editor.model, editor.cuts, target=target, fps=self.fps.text(),
-                   speed=self.speed.text(), audio_kbps=self.audio_kbps.text() if self.audio.isChecked() else None,
+                   speed=self.speed.text(), audio_kbps=self.audio_kbps.text(), audio_indices=editor.timeline.selected_audio,
                    codec=self.codec.currentData(), preset=self.preset.currentData(), tune=self.tune.currentData())
         if target is None:
             # Keep short clips readable without rounding their size down to 0 MB.

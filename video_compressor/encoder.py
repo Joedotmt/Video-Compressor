@@ -7,7 +7,7 @@ import operator
 import os
 import re
 
-from .model import Source, nearest
+from .model import AudioTrack, Source, nearest
 
 BITS_PER_MB = 8 * 1024 * 1024
 VIDEO_SHARE = .97  # Leave room for MP4 overhead after budgeting for audio.
@@ -58,7 +58,18 @@ def metadata(data, size):
     streams = data.get("streams", [])
     video = next((s for s in streams if s["codec_type"] == "video"
                   and not s.get("disposition", {}).get("attached_pic")), {})
-    audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+    tracks = []
+    for stream in streams:
+        if stream["codec_type"] != "audio":
+            continue
+        tags = stream.get("tags", {})
+        title = tags.get("title") or tags.get("handler_name", "")
+        language = tags.get("language", "")
+        # Matroska files may report a rate only in the track statistics.
+        rate = str(stream.get("bit_rate") or tags.get("BPS", ""))
+        kbps = nearest(int(rate) / 1000) if rate.isdecimal() else 0
+        tracks.append(AudioTrack(len(tracks), kbps or 128, "" if title == "SoundHandler" else title,
+                                 "" if language == "und" else language))
     duration = float(data.get("format", {}).get("duration") or video.get("duration") or 0)
     w, h = video.get("width", 0), video.get("height", 0)
     if not math.isfinite(duration) or duration <= 0 or min(w, h) < 2:
@@ -76,8 +87,7 @@ def metadata(data, size):
                 break
         except (ValueError, ArithmeticError):
             continue
-    kbps = (nearest(int(audio.get("bit_rate") or 0) / 1000) or 128) if audio else 0
-    return Source(w, h, fps, duration, size / 1048576, kbps, video.get("codec_name", ""))
+    return Source(w, h, fps, duration, size / 1048576, tuple(tracks), video.get("codec_name", ""))
 
 
 @dataclass(frozen=True)
@@ -88,12 +98,17 @@ class Job:
     codec: str
     preset: str
     tune: str
-    audio_bps: int
+    audio_tracks: tuple[AudioTrack, ...]
+    track_bps: int
     video_bps: int
     duration: float
     ranges: list[tuple[float, float]]
     filters: str
     target_mb: float
+
+    @property
+    def audio_bps(self):
+        return len(self.audio_tracks) * self.track_bps
 
 
 def video_budget(source, size, fps, duration, audio_bps, target):
@@ -101,7 +116,8 @@ def video_budget(source, size, fps, duration, audio_bps, target):
     if target is None:
         # Scale the video portion only. Trimming and playback speed change
         # the file size through duration, without inflating the video rate.
-        source_bps = source.size_mb * BITS_PER_MB / source.duration - source.audio_kbps * 1000
+        source_audio = sum(track.kbps for track in source.audio_tracks) * 1000
+        source_bps = source.size_mb * BITS_PER_MB / source.duration - source_audio
         w, h = size
         ratio = (w * h * fps) / (source.width * source.height * source.fps)
         # A purely proportional rate can drop below one bit/s for tiny crops.
@@ -115,7 +131,7 @@ def video_budget(source, size, fps, duration, audio_bps, target):
     return video_bps, target_mb
 
 
-def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune):
+def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune, audio_indices=(0,)):
     source, crop = geometry.source, geometry.crop
     crop.validate(source)
     w, h = geometry.size
@@ -125,12 +141,12 @@ def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune)
     fps = number(fps, "Frame rate", .01, 1000)
     if abs(fps - round(fps)) < .0001:
         fps = round(fps)
-    audio = 0
-    if source.audio_kbps and audio_kbps is not None:
-        audio = nearest(number(audio_kbps, "Audio bitrate", 1, 10000) * 1000)
+    tracks = tuple(track for track in source.audio_tracks if track.index in audio_indices
+                   and audio_kbps is not None)
+    track_bps = nearest(number(audio_kbps, "Audio bitrate", 1, 10000) * 1000) if tracks else 0
     ranges = [(source.seconds(a), source.seconds(b)) for a, b in cuts.kept()]
     duration = sum(b - a for a, b in ranges) / speed
-    bitrate, target_mb = video_budget(source, (w, h), fps, duration, audio, target)
+    bitrate, target_mb = video_budget(source, (w, h), fps, duration, len(tracks) * track_bps, target)
     filters = []
     if (crop.w, crop.h) != (source.width, source.height):
         filters.append(f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}:exact=1")
@@ -140,7 +156,7 @@ def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune)
     if speed != 1:
         filters.extend(["settb=AVTB", f"setpts=(PTS-STARTPTS)/{speed}"])
     filters.append(f"fps={Fraction(fps).limit_denominator(1001)}")
-    return Job((w, h), fps, speed, codec, preset, tune, audio, bitrate, duration,
+    return Job((w, h), fps, speed, codec, preset, tune, tracks, track_bps, bitrate, duration,
                ranges, ",".join(filters), target_mb)
 
 
@@ -157,41 +173,51 @@ def tempo(speed):
     return ",".join(f"atempo={f:.12g}" for f in factors)
 
 
+def align_audio(duration):
+    # Fill late starts and early ends with silence before trimming or changing
+    # speed. Even a selection outside a track's recorded span needs a stream.
+    return f"aresample=async=1:first_pts=0,apad=whole_dur={duration}"
+
+
 def command(job, path, device=None):
     """Seek straight to a single selection. Join multiple kept ranges in source order."""
     if device and job.codec not in device.codecs:
         raise ValueError("This GPU cannot encode the current codec. Change codec or choose CPU in Settings.")
     filters = job.filters + (device.upload if device else "")
-    audio = bool(job.audio_bps)
+    tracks = job.audio_tracks
     af = tempo(job.speed)
     if len(job.ranges) == 1:
         start, end = job.ranges[0]
         args = ["-ss", str(start)] if start else []
         args += ["-t", str(end - start), "-i", str(path), "-map", "0:V:0", "-vf", filters]
-        if audio:
-            args += ["-map", "0:a:0"]
-            if af:
-                args += ["-af", af]
+        for track in tracks:
+            args += ["-map", f"0:a:{track.index}"]
+        if tracks:
+            audio = f"{align_audio(end - start)},atrim=duration={end - start}"
+            args += ["-af", f"{audio},{af}" if af else audio]
     else:
         n = len(job.ranges)
         graph = ["[0:V:0]split=" + str(n) + "".join(f"[v{i}]" for i in range(n))]
-        if audio:
-            graph.append("[0:a:0]asplit=" + str(n) + "".join(f"[a{i}]" for i in range(n)))
+        for track in tracks:
+            graph.append(f"[0:a:{track.index}]{align_audio(job.ranges[-1][1])},asplit={n}" +
+                         "".join(f"[a{track.index}_{i}]" for i in range(n)))
         join = ""
         for i, (start, end) in enumerate(job.ranges):
             trim = f"trim=start={start}:end={end}"
             graph.append(f"[v{i}]{trim},setpts=PTS-STARTPTS[vt{i}]")
             join += f"[vt{i}]"
-            if audio:
-                graph.append(f"[a{i}]a{trim},asetpts=PTS-STARTPTS[at{i}]")
-                join += f"[at{i}]"
-        graph.append(f"{join}concat=n={n}:v=1:a={int(audio)}[video]" + ("[audio]" if audio else ""))
+            for track in tracks:
+                label = f"{track.index}_{i}"
+                graph.append(f"[a{label}]a{trim},asetpts=PTS-STARTPTS[at{label}]")
+                join += f"[at{label}]"
+        graph.append(f"{join}concat=n={n}:v=1:a={len(tracks)}[video]" +
+                     "".join(f"[audio{t.index}]" for t in tracks))
         graph.append(f"[video]{filters}[outv]")
-        if audio:
-            graph.append(f"[audio]{af or 'anull'}[outa]")
+        for track in tracks:
+            graph.append(f"[audio{track.index}]{af or 'anull'}[outa{track.index}]")
         args = ["-i", str(path), "-filter_complex", ";".join(graph), "-map", "[outv]"]
-        if audio:
-            args += ["-map", "[outa]"]
+        for track in tracks:
+            args += ["-map", f"[outa{track.index}]"]
     if device:
         args = device.input_options + args + device.encoder_options(job.codec)
     else:
@@ -205,7 +231,13 @@ def command(job, path, device=None):
     args += ["-b:v", str(job.video_bps)]
     if job.codec == "libx265":
         args += ["-tag:v", "hvc1"]
-    args += ["-c:a", "aac", "-b:a", str(job.audio_bps)] if audio else ["-an"]
+    args += ["-c:a", "aac", "-b:a", str(job.track_bps)] if tracks else ["-an"]
+    for i, track in enumerate(tracks):
+        args += [f"-disposition:a:{i}", "default" if i == 0 else "0"]
+        if track.title:
+            args += [f"-metadata:s:a:{i}", f"handler_name={track.title}"]
+        if track.language:
+            args += [f"-metadata:s:a:{i}", f"language={track.language}"]
     return args + ["-map_chapters", "-1", "-movflags", "+faststart"]
 
 

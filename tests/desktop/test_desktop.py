@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QLabel, QLineEdit, QPl
 from video_compressor.__main__ import configure_file_picker
 from video_compressor.devices import Device, RenderDevices
 from video_compressor.encoder import command, ffmpeg
-from video_compressor.model import Crop, Cuts, Segment, Source
+from video_compressor.model import AudioTrack, Crop, Cuts, Segment, Source
 from video_compressor.preferences import Preferences
 from video_compressor.shortcuts import Bindings, DEFAULT_TEXT
 from video_compressor.timeline import Timeline
@@ -46,20 +46,39 @@ class QtTests(unittest.TestCase):
 
 
 class TimelineTests(QtTests):
-    def test_waveform_failure_restores_video_only_layout(self):
+    def test_scrolling_audio_rows_keeps_hidden_selections(self):
         timeline = Timeline()
-        source = Source(640, 480, 25, 5, 1, 128, "h264")
+        self.addCleanup(timeline.close)
+        tracks = tuple(AudioTrack(i, 128) for i in range(8))
+        source = Source(640, 480, 25, 5, 1, tracks, "h264")
+        timeline.reset(source, Cuts(source.frames))
+        timeline.resize(900, timeline.sizeHint().height())
+        timeline.show()
+        self.assertTrue(timeline.track_scroll.isVisible())
+        self.assertTrue(timeline.audio_rows[-1].isHidden())
+        timeline.track_scroll.setValue(timeline.track_scroll.maximum())
+        self.assertTrue(timeline.audio_rows[-1].isVisible())
+        QTest.mouseClick(timeline.audio_rows[-1], Qt.LeftButton)
+        self.assertEqual(timeline.selected_audio, (0, 7))
+        timeline.reset(source, Cuts(source.frames))
+        self.assertEqual(timeline.track_scroll.value(), 0)
+        self.assertEqual(timeline.selected_audio, (0,))
+
+    def test_waveform_failure_keeps_export_toggle(self):
+        timeline = Timeline()
+        source = Source(640, 480, 25, 5, 1, (AudioTrack(0, 128),), "h264")
         original_height = timeline.height()
         with patch("video_compressor.waveform.ffmpeg", return_value="/invalid/missing/ffmpeg"):
             timeline.reset(source, Cuts(source.frames), Path("clip.mp4"))
             QTest.qWait(100)
-        self.assertIsNone(timeline.waveform)
-        self.assertEqual(timeline.height(), original_height)
+        self.assertTrue(timeline.audio_rows[0].finished)
+        self.assertEqual(timeline.selected_audio, (0,))
+        self.assertGreater(timeline.height(), original_height)
         self.assertEqual(timeline.hit(QPointF(250, 50)), ("track", None))
 
     def test_ruler_labels_clear_the_zero_timestamp(self):
         timeline = Timeline()
-        source = Source(1920, 1080, 30, 36, 2, 128, "h264")
+        source = Source(1920, 1080, 30, 36, 2, (AudioTrack(0, 128),), "h264")
         timeline.reset(source, Cuts(source.frames))
         timeline.resize(924, 112)
         surface = QPixmap(timeline.size())
@@ -590,6 +609,111 @@ class DesktopTests(QtTests):
         w.settings.codec.setCurrentIndex(0)
         self.assertTrue(w.settings.tune.isEnabled())
 
+    def test_multitrack_waveforms_and_exports(self):
+        # A different default in the input must not override the first-track rule.
+        path = self.folder / "three tracks.mp4"
+        tracks = [("Game", 330, .04), ("Chat", 550, .2), ("Mic", 880, .7)]
+        args = [ffmpeg(), "-v", "error", "-i", self.silent]
+        for _, frequency, amplitude in tracks:
+            args += ["-f", "lavfi", "-i", f"aevalsrc={amplitude}*sin(2*PI*{frequency}*t):d=4:s=48000"]
+        args += ["-map", "0:v", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k"]
+        for i, (name, _, _) in enumerate(tracks):
+            args += ["-map", f"{i+1}:a", f"-metadata:s:a:{i}", f"handler_name={name}",
+                     f"-disposition:a:{i}", "default" if i == 1 else "0"]
+        subprocess.run([*args, path], check=True)
+        w, t, s = self.w, self.e.timeline, self.w.settings
+        w.open_file(path)
+        self.wait(lambda: w.task is None and all(row.finished for row in t.audio_rows))
+        self.assertEqual([row.track.title for row in t.visible_rows], ["Game", "Chat", "Mic"])
+        self.assertEqual(t.selected_audio, (0,))
+        self.assertEqual(s.audio.text(), "Include audio (1/3)")
+        for row, (_, _, amplitude) in zip(t.audio_rows, tracks):
+            self.assertAlmostEqual(max(row.waveform.levels[0][500:1000]), 255 * amplitude**.5, delta=12)
+
+        def verify_export(name, expected, duration):
+            output = self.folder / name
+            job = w.validate()
+            w.render(output, command(job, path), job.duration)
+            self.wait(lambda: not w.task)
+            self.assertEqual(w.output_path, output, w.logs.toPlainText())
+            video, *audio = probe(output)
+            self.assertAlmostEqual(float(video["duration"]), duration, delta=.06)
+            self.assertEqual(len(audio), len(expected))
+            for i, index in enumerate(expected):
+                title, frequency, _ = tracks[index]
+                self.assertEqual(audio[i]["tags"]["handler_name"], title)
+                self.assertEqual(audio[i]["disposition"]["default"], int(i == 0))
+                self.assertAlmostEqual(float(audio[i]["duration"]), duration, delta=.06)
+                # Check the tone itself, including after the concat and tempo filters.
+                samples = subprocess.check_output([ffmpeg(), "-v", "error", "-i", output, "-map", f"0:a:{i}",
+                                                   "-ac", "1", "-ar", "8000", "-f", "u8", "-"])[800:6400]
+                crossings = sum(a < 128 <= b for a, b in zip(samples, samples[1:]))
+                self.assertAlmostEqual(crossings * 8000 / len(samples), frequency, delta=10)
+
+        first = w.validate()
+        verify_export("default.mp4", [0], 4)
+        QTest.mouseClick(t.audio_rows[2], Qt.LeftButton)
+        self.assertEqual(t.selected_audio, (0, 2))
+        self.assertEqual(s.audio.text(), "Include audio (2/3)")
+        pair = w.validate()
+        self.assertEqual(pair.audio_bps, 2 * first.audio_bps)
+        self.assertEqual(pair.video_bps, first.video_bps)
+        self.assertGreater(pair.target_mb, first.target_mb)
+        s.audio.click()
+        self.assertEqual(t.selected_audio, ())
+        self.assertFalse(s.audio_kbps.isEnabled())
+        s.audio.click()
+        self.assertEqual(t.selected_audio, (0, 2))
+        verify_export("nonconsecutive.mp4", [0, 2], 4)
+
+        t.audio_rows[0].setFocus()
+        QTest.keyClick(t.audio_rows[0], Qt.Key_Space)
+        QTest.mouseClick(t.audio_rows[1], Qt.LeftButton)
+        self.assertEqual(t.selected_audio, (1, 2))
+        for frame, mark in [(0, True), (25, False), (50, True), (75, False)]:
+            self.e.seek(frame)
+            self.e.mark(mark)
+        s.speed.setText("2")
+        verify_export("cuts.mp4", [1, 2], 1)
+        t.audio_rows[1].click()
+        t.audio_rows[2].click()
+        self.assertFalse(s.audio.isChecked())
+        verify_export("no tracks.mp4", [], 1)
+        s.reset_audio()
+        self.assertEqual(t.selected_audio, (0,))
+
+    def test_short_second_track_stays_aligned(self):
+        path = self.folder / "late track.mkv"
+        subprocess.run([ffmpeg(), "-v", "error", "-i", self.source, "-itsoffset", "1",
+                        "-f", "lavfi", "-i", "sine=f=800:d=1", "-map", "0:v", "-map", "0:a", "-map", "1:a",
+                        "-c", "copy", path], check=True)
+        w = self.w
+        w.open_file(path)
+        self.wait(lambda: w.task is None)
+        self.e.timeline.audio_rows[1].click()
+        w.settings.speed.setText("2")
+
+        def render_second_track(name):
+            output = self.folder / name
+            job = w.validate()
+            w.render(output, command(job, path), job.duration)
+            self.wait(lambda: not w.task)
+            self.assertEqual(w.output_path, output, w.logs.toPlainText())
+            audio = probe(output)[2]
+            self.assertAlmostEqual(float(audio["start_time"]), 0, delta=.01)
+            self.assertAlmostEqual(float(audio["duration"]), job.duration, delta=.06)
+            return subprocess.check_output([ffmpeg(), "-v", "error", "-i", output, "-map", "0:a:1",
+                                            "-ar", "8000", "-f", "u8", "-"])
+
+        # At double speed the tone should sit between 0.5 and 1 second.
+        samples = render_second_track("late fast.mp4")
+        self.assertLess(max(samples[:3200]), 132)
+        self.assertGreater(max(samples[4800:7200]), 138)
+        self.assertLess(max(samples[8800:]), 132)
+        self.e.seek(75)
+        self.e.mark(True)
+        self.assertLess(max(render_second_track("past end.mp4")), 132)
+
     def test_waveform_alignment_and_scrubbing_inside_segment(self):
         # A one-second tone starts at 1 s. The two channels would cancel in mono.
         path = self.folder / "delayed stereo.mkv"
@@ -600,10 +724,10 @@ class DesktopTests(QtTests):
         e, t = self.e, self.e.timeline
         self.w.open_file(path)
         self.wait(lambda: self.w.task is None and not e.loading)
-        self.assertIsNotNone(t.waveform)
-        self.wait(lambda: t.waveform.state() == QProcess.NotRunning)
-        self.assertFalse(any(t.waveform.levels[0][:1000]))
-        self.assertGreater(min(t.waveform.levels[0][1000:1999]), 200)
+        self.assertIsNotNone(t.audio_rows[0].waveform)
+        self.wait(lambda: t.audio_rows[0].waveform.state() == QProcess.NotRunning)
+        self.assertFalse(any(t.audio_rows[0].waveform.levels[0][:1000]))
+        self.assertGreater(min(t.audio_rows[0].waveform.levels[0][1000:1999]), 200)
         center = t.audio_top + t.audio_height // 2
         for zoom, seconds in [(1, 0), (2, .25), (5, .7)]:
             t.zoom_to(zoom, 0, seconds)
@@ -621,7 +745,7 @@ class DesktopTests(QtTests):
         e.seek(50)
         e.mark(False)
         t.grab()
-        cache = t.wave_cache
+        cache = t.audio_rows[0].cache
         QTest.mousePress(t, Qt.LeftButton, pos=QPoint(round(t.x(34)), center))
         QTest.mouseMove(t, QPoint(round(t.x(42)), center))
         QTest.mouseRelease(t, Qt.LeftButton, pos=QPoint(round(t.x(42)), center))
@@ -631,7 +755,7 @@ class DesktopTests(QtTests):
         e.toggle_mute()
         self.w.settings.audio.setChecked(False)
         t.grab()
-        self.assertIs(t.wave_cache, cache)
+        self.assertIs(t.audio_rows[0].cache, cache)
 
     def test_frame_stepping_and_final_scrub_position(self):
         e = self.e
@@ -753,7 +877,7 @@ class DesktopTests(QtTests):
             self.assertFalse(list(self.folder.glob(".render-*")))
 
     def test_proxy_and_silent_playback(self):
-        waveform = self.e.timeline.waveform
+        waveform = self.e.timeline.audio_rows[0].waveform
         self.assertIsNotNone(waveform)
         height = self.e.timeline.height()
         self.e.seek(25)
@@ -765,7 +889,7 @@ class DesktopTests(QtTests):
         self.assertEqual(self.w.path, self.source)
         proxy = self.w.preview_path
         self.assertEqual(self.e.player.source().toLocalFile(), str(proxy))
-        self.assertIs(self.e.timeline.waveform, waveform)
+        self.assertIs(self.e.timeline.audio_rows[0].waveform, waveform)
         self.e.proxy.click()
         self.wait(lambda: not self.e.loading)
         self.assertEqual(self.e.player.source().toLocalFile(), str(self.source))
@@ -774,8 +898,8 @@ class DesktopTests(QtTests):
         self.wait(lambda: self.w.task is None and not self.e.loading)
         self.assertFalse(proxy.exists())
         self.assertFalse(self.w.settings.audio.isEnabled())
-        self.assertIsNone(self.e.timeline.waveform)
-        self.assertIsNone(self.e.timeline.wave_cache)
+        self.assertFalse(self.e.timeline.audio_rows)
+        self.assertEqual(self.e.timeline.selected_audio, ())
         self.assertLess(self.e.timeline.height(), height)
         self.assertFalse(self.e.cuts.ranges)
         self.e.seek(25)

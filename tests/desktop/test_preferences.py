@@ -5,7 +5,7 @@ from subprocess import CompletedProcess
 
 from video_compressor.devices import Device, probe_device
 from video_compressor.encoder import command, plan
-from video_compressor.model import Cuts, Geometry, Source
+from video_compressor.model import AudioTrack, Cuts, Geometry, Source
 from video_compressor.shortcuts import ACTIONS, DEFAULT_TEXT, Bindings
 
 
@@ -28,7 +28,7 @@ class ShortcutTests(unittest.TestCase):
 
 class GPUCommands(unittest.TestCase):
     def setUp(self):
-        source = Source(1920, 1080, 30, 10, 12, 128, "h264")
+        source = Source(1920, 1080, 30, 10, 12, (AudioTrack(0, 128),), "h264")
         cuts = Cuts(source.frames)
         for frame, mark in ((10, True), (20, False), (50, True), (60, False)):
             cuts.mark(frame, mark)
