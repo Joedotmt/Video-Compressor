@@ -375,6 +375,55 @@ class DesktopTests(QtTests):
         self.assertEqual(s.width_input.text(), "160/0")
         self.assertIsNone(self.w.validate())
 
+    def test_auto_size_follows_edits_until_size_is_entered(self):
+        w, e, s = self.w, self.e, self.w.settings
+        self.assertTrue(s.auto_target.isChecked())
+        original_size, original_rate = float(s.target.text()), s.bitrate.text()
+        e.resize_output(80, 60)
+        self.wait(lambda: s.bitrate.text() != original_rate)
+        self.assertLess(float(s.target.text()), original_size)
+        self.assertIn("KB", w.status.text())
+        w.tabs.setCurrentIndex(0)
+        s.target.setFocus()
+        s.target.selectAll()
+        QTest.keyClicks(s.target, "1/2")
+        QTest.keyClick(s.target, Qt.Key_Return)
+        self.assertFalse(s.auto_target.isChecked())
+        fixed = w.validate()
+        self.assertEqual(fixed.target_mb, .5)
+        e.resize_output(40, 30)
+        self.assertEqual(w.validate().video_bps, fixed.video_bps)
+        self.assertEqual(s.target.text(), "0.5")
+        self.assertIn("Fixed size target", s.summary.text())
+        s.auto_target.click()
+        self.wait(lambda: float(s.target.text()) < original_size)
+        self.assertTrue(s.auto_target.isChecked())
+        s.target.setText("0.3")
+        w.open_file(self.silent)
+        self.wait(lambda: w.task is None)
+        self.assertTrue(s.auto_target.isChecked())
+        self.assertEqual(s.audio_size.text(), "—")
+
+    def test_tiny_auto_export_keeps_audio_separate(self):
+        s = self.w.settings
+        self.e.resize_output(5, 5)
+        tiny = self.w.validate()
+        self.assertEqual(tiny.size, (4, 4))
+        self.assertIn("KB", s.audio_size.text())
+        s.audio.setChecked(False)
+        silent = self.w.validate()
+        self.assertLess(silent.target_mb, tiny.target_mb)
+        self.assertEqual(silent.video_bps, tiny.video_bps)
+        self.assertGreater(float(s.target.text()), 0)
+        self.assertLess(float(s.target.text()), .01)
+        path = self.folder / "tiny.mp4"
+        self.w.render(path, command(silent, self.source), silent.duration)
+        self.wait(lambda: not self.w.task)
+        self.assertEqual(self.w.output_path, path, self.w.logs.toPlainText())
+        video, = probe(path)
+        self.assertEqual((video["width"], video["height"]), silent.size)
+        self.assertLess(path.stat().st_size, self.source.stat().st_size)
+
     def test_shortcut_file_validation_cancel_and_external_edits(self):
         w = self.w
         w.devices.finished.emit([], "")

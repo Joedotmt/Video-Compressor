@@ -32,6 +32,10 @@ The app uses the FFmpeg binary supplied by `imageio-ffmpeg` on supported platfor
 
 On the **Compression** tab, press Enter or click the background to commit an expression. Expand **Advanced options** to choose the codec, encoding preset, tune and playback speed.
 
+**Target size** starts in **Auto** for each video. The app estimates a video bitrate from the source and scales it with the output pixel count and frame rate, with an 8 kbps minimum. Halving both dimensions gives roughly a quarter of the video bitrate. Trimming and playback speed change the output duration. Audio has its own bitrate and can account for most of a small export. The footer shows the estimated total as you edit.
+
+Enter a size in MB to keep a fixed target as you resize. Select **Auto** to follow your edits again. Actual file sizes vary with the footage, encoder and MP4 overhead.
+
 **Space** toggles playback. **,** and **.** step by frame. Use **+**, **−** and **\\** to zoom or fit the timeline. **Create preview** generates a temporary, lower-resolution copy with frequent keyframes for easier seeking. Preview volume and mute do not affect exported audio. Exports always use the original file.
 
 ## Settings

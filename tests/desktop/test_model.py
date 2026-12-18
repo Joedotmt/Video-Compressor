@@ -135,3 +135,30 @@ class GeometryTests(unittest.TestCase):
         self.assertIn("fps=30000/1001", job.filters)
         self.assertEqual(tempo(.125), "atempo=0.5,atempo=0.5,atempo=0.5")
         self.assertEqual(tempo(10000), "atempo=100,atempo=100")
+
+    def test_auto_size_tracks_output_pixels_frames_and_duration(self):
+        cuts = Cuts(self.source.frames)
+
+        def estimate(fps="30000/1001", speed="1", audio="128"):
+            return plan(self.geometry, cuts, target=None, fps=fps, speed=speed,
+                        codec="libx264", preset="fast", tune="", audio_kbps=audio)
+
+        original = estimate()
+        self.assertAlmostEqual(original.target_mb, self.source.size_mb, places=5)
+        self.geometry.resize(960, 540)
+        half = estimate()
+        self.assertAlmostEqual(half.video_bps, original.video_bps / 4, delta=1)
+        self.assertEqual(half.audio_bps, original.audio_bps)
+        self.assertLess(half.target_mb, original.target_mb)
+        silent = estimate(audio=None)
+        self.assertEqual(silent.video_bps, half.video_bps)
+        self.assertAlmostEqual(half.target_mb - silent.target_mb, half.audio_bps * half.duration / 8388608)
+        self.geometry.resize(1920, 1080)
+        self.geometry.crop = Crop(100, 100, 960, 540)
+        self.assertEqual(estimate().video_bps, half.video_bps)
+        self.assertAlmostEqual(estimate(fps="15000/1001").video_bps, half.video_bps / 2, delta=1)
+        self.assertAlmostEqual(estimate(speed="2").target_mb, half.target_mb / 2)
+        cuts.mark(120, False)
+        trimmed = estimate()
+        self.assertEqual(trimmed.video_bps, half.video_bps)
+        self.assertAlmostEqual(trimmed.target_mb, half.target_mb * trimmed.duration / half.duration)

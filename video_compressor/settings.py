@@ -1,11 +1,17 @@
 """Compression controls sharing export geometry with the editor."""
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
-from .encoder import AV1_PRESETS, PRESETS, TUNES, expression, plan
+from .encoder import AV1_PRESETS, BITS_PER_MB, PRESETS, TUNES, expression, plan
 from .model import timecode
 from .widgets import button, field, row
+
+
+def display_size(mb):
+    if mb < 1:
+        return f"{mb * 1024:,.1f} KB"
+    return f"{mb:,.2f} MB"
 
 
 class Settings(QWidget):
@@ -19,6 +25,13 @@ class Settings(QWidget):
         self.device = None
         self.size_error = ""
         self.target = field("Target size in MB", 125)
+        self.auto_target = QCheckBox("Auto")
+        self.auto_target.setAccessibleName("Automatic target size")
+        self.auto_target.setToolTip("Estimate size from output dimensions, frame rate, duration and audio. "
+                                    "Type a size to keep it fixed.")
+        self.auto_target.toggled.connect(lambda: self.changed.emit())
+        self.target.setToolTip("Enter a fixed size in MB or enable Auto to follow your edits.")
+        self.target.textChanged.connect(lambda: self.auto_target.setChecked(False))
         self.width_input = field("Output width", 125)
         self.height_input = field("Output height", 125)
         self.fps = field("Frame rate", 125)
@@ -28,6 +41,8 @@ class Settings(QWidget):
         self.audio.toggled.connect(self.audio_kbps.setEnabled)
         self.audio.toggled.connect(lambda: self.changed.emit())
         self.bitrate = QLabel()
+        self.audio_size = QLabel()
+        self.audio_size.setToolTip("The audio portion of the estimated file size is independent of video resolution.")
         self.output = QLabel()
         self.summary = QLabel()
         self.summary.setAlignment(Qt.AlignCenter)
@@ -46,11 +61,12 @@ class Settings(QWidget):
         self.reset_advanced()
         grid = QGridLayout()
         grid.setSpacing(12)
-        grid.addWidget(self.panel("Target size", self.reset_target, [
+        grid.addWidget(self.panel("Target size", self.auto_target, [
             ("Approximate size", self.target, "MB"), ("Estimated video bitrate", self.bitrate, "")]), 0, 1)
-        grid.addWidget(self.panel("Audio", self.reset_audio, [
-            ("", self.audio, ""), ("Audio bitrate", self.audio_kbps, "kbps")]), 1, 1)
-        grid.addWidget(self.panel("Video", self.reset_video, [
+        grid.addWidget(self.panel("Audio", button("Reset", self.reset_audio), [
+            ("", self.audio, ""), ("Audio bitrate", self.audio_kbps, "kbps"),
+            ("Estimated audio size", self.audio_size, "")]), 1, 1)
+        grid.addWidget(self.panel("Video", button("Reset", self.reset_video), [
             ("Width", self.width_input, "px"), ("Height", self.height_input, "px"),
             ("Frame rate", self.fps, "fps"), ("Output", self.output, "")]), 0, 0, 2, 1)
         grid.addWidget(self.advanced_panel(), 2, 0, 1, 2)
@@ -78,12 +94,12 @@ class Settings(QWidget):
             field.setText(f"{value:.12f}".rstrip("0").rstrip("."))
 
     @staticmethod
-    def panel(title, reset, rows):
+    def panel(title, control, rows):
         panel = QFrame(objectName="panel")
         grid = QGridLayout(panel)
         grid.setContentsMargins(15, 10, 15, 16)
         grid.setSpacing(10)
-        grid.addWidget(row(QLabel(title, objectName="heading"), None, button("Reset", reset),
+        grid.addWidget(row(QLabel(title, objectName="heading"), None, control,
                            name="head", margin=0), 0, 0, 1, 3)
         for i, (name, widget, unit) in enumerate(rows, 1):
             grid.setRowStretch(i, 1)
@@ -155,9 +171,6 @@ class Settings(QWidget):
         self.encoder_options()
         self.speed.setText("1")
 
-    def reset_target(self):
-        self.target.setText(f"{max(.01, self.editor.source.size_mb):.2f}")
-
     def reset_audio(self):
         rate = self.editor.source.audio_kbps
         self.audio.setChecked(bool(rate))
@@ -171,7 +184,7 @@ class Settings(QWidget):
         self.sync_size()
 
     def load(self):
-        self.reset_target()
+        self.auto_target.setChecked(True)
         self.reset_audio()
         self.speed.setText("1")
         self.fps.setText(f"{self.editor.source.fps:.10f}".rstrip("0").rstrip("."))
@@ -194,6 +207,7 @@ class Settings(QWidget):
     def validate(self):
         editor = self.editor
         self.bitrate.setText("—")
+        self.audio_size.setText("—")
         self.output.setText("—")
         self.summary.setText("")
         if editor.errors:
@@ -201,14 +215,24 @@ class Settings(QWidget):
             raise ValueError(f"{key} — {editor.errors[key]}")
         if self.size_error:
             raise ValueError(self.size_error)
-        job = plan(editor.model, editor.cuts, target=self.target.text(), fps=self.fps.text(),
+        target = None if self.auto_target.isChecked() else self.target.text()
+        job = plan(editor.model, editor.cuts, target=target, fps=self.fps.text(),
                    speed=self.speed.text(), audio_kbps=self.audio_kbps.text() if self.audio.isChecked() else None,
                    codec=self.codec.currentData(), preset=self.preset.currentData(), tune=self.tune.currentData())
         w, h = job.size
+        if target is None:
+            # Keep short clips readable without rounding their size down to 0 MB.
+            decimals = 2 if job.target_mb >= 1 else 4 if job.target_mb >= .01 else 6
+            with QSignalBlocker(self.target):
+                self.target.setText(f"{job.target_mb:.{decimals}f}")
         self.bitrate.setText(f"{job.video_bps / 1000:,.1f} kbps")
+        if job.audio_bps:
+            self.audio_size.setText(display_size(job.audio_bps * job.duration / BITS_PER_MB))
         self.output.setText(f"{w} × {h}  ·  {job.fps:.5g} fps")
         crop = editor.model.crop
         info = [f"{timecode(job.duration)} output", f"Crop {crop.w} × {crop.h} at {crop.x}, {crop.y}"]
+        if target is not None:
+            info.append("Fixed size target")
         if editor.cuts.ranges:
             info.append(f"{len(job.ranges)} kept segment" + ("s" if len(job.ranges) != 1 else ""))
         if self.device:

@@ -9,6 +9,10 @@ import re
 
 from .model import Source, nearest
 
+BITS_PER_MB = 8 * 1024 * 1024
+VIDEO_SHARE = .97  # Leave room for MP4 overhead after budgeting for audio.
+MIN_AUTO_VIDEO_BPS = 8_000
+
 PRESETS = {"Very fast": "ultrafast", "Fast": "fast", "Balanced": "medium", "Slow": "slow"}
 AV1_PRESETS = {name: str(i) for i, name in enumerate(
     ("Highest quality", "Very high quality", "High quality", "Quality", "Balanced", "Fast", "Fastest"))}
@@ -89,6 +93,26 @@ class Job:
     duration: float
     ranges: list[tuple[float, float]]
     filters: str
+    target_mb: float
+
+
+def video_budget(source, size, fps, duration, audio_bps, target):
+    """Auto keeps the source's approximate bits per pixel per frame."""
+    if target is None:
+        # Scale the video portion only. Trimming and playback speed change
+        # the file size through duration, without inflating the video rate.
+        source_bps = source.size_mb * BITS_PER_MB / source.duration - source.audio_kbps * 1000
+        w, h = size
+        ratio = (w * h * fps) / (source.width * source.height * source.fps)
+        # A purely proportional rate can drop below one bit/s for tiny crops.
+        video_bps = max(MIN_AUTO_VIDEO_BPS, math.floor(source_bps * ratio * VIDEO_SHARE))
+        target_mb = (video_bps / VIDEO_SHARE + audio_bps) * duration / BITS_PER_MB
+    else:
+        target_mb = number(target, "Target size", .000001, 1000000)
+        video_bps = math.floor((target_mb * BITS_PER_MB / duration - audio_bps) * VIDEO_SHARE)
+        if video_bps < 1:
+            raise ValueError("Target too small. Increase the size or reduce the audio bitrate.")
+    return video_bps, target_mb
 
 
 def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune):
@@ -97,7 +121,6 @@ def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune)
     w, h = geometry.size
     if max(w, h) > 16384:
         raise ValueError("Reduce the output dimensions to 16384 pixels or less.")
-    target = number(target, "Target size", .01, 1000000)
     speed = number(speed, "Playback speed", .01, 10000)
     fps = number(fps, "Frame rate", .01, 1000)
     if abs(fps - round(fps)) < .0001:
@@ -107,9 +130,7 @@ def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune)
         audio = nearest(number(audio_kbps, "Audio bitrate", 1, 10000) * 1000)
     ranges = [(source.seconds(a), source.seconds(b)) for a, b in cuts.kept()]
     duration = sum(b - a for a, b in ranges) / speed
-    bitrate = math.floor((target * 8388608 / duration - audio) * .97)
-    if bitrate < 1:
-        raise ValueError("Target too small. Increase the size or reduce the audio bitrate.")
+    bitrate, target_mb = video_budget(source, (w, h), fps, duration, audio, target)
     filters = []
     if (crop.w, crop.h) != (source.width, source.height):
         filters.append(f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}:exact=1")
@@ -120,7 +141,7 @@ def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune)
         filters.extend(["settb=AVTB", f"setpts=(PTS-STARTPTS)/{speed}"])
     filters.append(f"fps={Fraction(fps).limit_denominator(1001)}")
     return Job((w, h), fps, speed, codec, preset, tune, audio, bitrate, duration,
-               ranges, ",".join(filters))
+               ranges, ",".join(filters), target_mb)
 
 
 def tempo(speed):

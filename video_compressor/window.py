@@ -17,7 +17,7 @@ from .header import FramedWindow, HeaderBar
 from .model import timecode
 from .preferences import Preferences
 from .process import MediaProcess
-from .settings import Settings
+from .settings import Settings, display_size
 from .shortcuts import Bindings, read_shortcuts
 from .widgets import button, flexible_label, row
 
@@ -213,7 +213,7 @@ class Window(FramedWindow):
                 raise ValueError(f"This GPU cannot encode {CODECS[job.codec]}. Change codec or choose CPU in Settings.")
             w, h = job.size
             self.message(f"MP4   ·   {w} × {h}   ·   {job.fps:.5g} fps   ·   {timecode(job.duration)}   ·   "
-                         f"{job.video_bps / 1000:,.0f} kbps")
+                         f"≈ {display_size(job.target_mb)}   ·   {job.video_bps / 1000:,.0f} kbps video")
             self.export_button.setEnabled(True)
             return job
         except ValueError as exc:
@@ -394,7 +394,7 @@ class Window(FramedWindow):
             self.output_path = result
             size = result.stat().st_size / 1048576
             delta = (size / self.editor.source.size_mb - 1) * 100
-            self.message(f"Saved {result.name}   ·   {size:,.2f} MB   ·   {delta:+.1f}%   ·   "
+            self.message(f"Saved {result.name}   ·   {display_size(size)}   ·   {delta:+.1f}%   ·   "
                          f"{time.monotonic() - self.started:.1f} s")
             self.status.setToolTip(str(result))
             self.reveal.show()
