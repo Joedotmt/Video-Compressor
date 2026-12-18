@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { JSDOM } from 'jsdom';
 
 test('tabs, edit validation, shared scale dimensions and export share the same job', async () => {
-  const dom = new JSDOM(readFileSync('index.html', 'utf8'), { url: 'http://localhost/' });
+  const dom = new JSDOM(readFileSync('legacy.html', 'utf8'), { url: 'http://localhost/legacy.html' });
   globalThis.document = dom.window.document; globalThis.window = dom.window; globalThis.Option = dom.window.Option;
   for (const method of ['pause', 'load']) dom.window.HTMLMediaElement.prototype[method] = () => {};
   let submitted, finish, failProbe = false;

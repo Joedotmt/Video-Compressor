@@ -4,6 +4,7 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
+from . import APP_ID
 from .widgets import apply_theme
 from .window import Window, TITLE
 
@@ -21,6 +22,8 @@ def main():
     configure_file_picker()
     app = QApplication(sys.argv)
     app.setApplicationName(TITLE)
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName(APP_ID)
     apply_theme(app)
     window = Window()
     window.showMaximized()

@@ -1,4 +1,15 @@
-# Third-party engines
+# Third-party components
+
+## Desktop packages
+
+The standalone builds use [Python](https://www.python.org/), [PySide6 and Qt](https://code.qt.io/cgit/pyside/pyside-setup.git/),
+and the [PyInstaller bootloader](https://github.com/pyinstaller/pyinstaller).
+Qt Multimedia uses its own FFmpeg libraries for playback.
+The bundled FFmpeg and FFprobe command-line tools come from the shared GPL builds
+of [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds).
+The build instructions in the README list the package versions and source revision.
+
+## Browser engines
 
 The application ships the following components. All processing runs locally.
 

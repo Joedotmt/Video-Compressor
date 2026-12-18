@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabe
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
+from . import APP_ID
 from .devices import CODECS, RenderDevices
 from .editor import Editor
 from .encoder import BYTES_PER_MB, command, preview_command
@@ -22,7 +23,7 @@ from .shortcuts import Bindings, read_shortcuts
 from .widgets import button, flexible_label, row, transport_icon
 
 TITLE = "Video Compressor"
-ICON = Path(__file__).resolve().parents[1] / "data/icons/io.github.Joedotmt.JoemtVideoCompressor.svg"
+ICON = Path(__file__).resolve().parents[1] / "data/icons" / f"{APP_ID}.svg"
 VIDEO_SUFFIXES = ".mp4 .mkv .webm .mov .avi .m4v .mts .m2ts .ts .wmv .mpg .mpeg .flv .ogv .mxf".split()
 VIDEO_FILTER = "Videos (" + " ".join("*" + ext for ext in VIDEO_SUFFIXES) + ");;All files (*)"
 

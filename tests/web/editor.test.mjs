@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { VideoEditor } from '../../web/editor.js';
-const dom = new JSDOM(readFileSync('index.html', 'utf8'), { url: 'http://localhost/' });
+const dom = new JSDOM(readFileSync('legacy.html', 'utf8'), { url: 'http://localhost/legacy.html' });
 globalThis.document = dom.window.document;
 for (const method of ['pause', 'load']) dom.window.HTMLMediaElement.prototype[method] = () => {};
 const $ = id => document.getElementById(id);

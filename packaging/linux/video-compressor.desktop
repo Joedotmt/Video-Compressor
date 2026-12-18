@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Video Compressor
+Exec=video-compressor %f
+Icon=mt.joe.VideoCompressor
+Terminal=false
+Categories=AudioVideo;Video;
+MimeType=video/mp4;video/webm;video/x-matroska;video/quicktime;video/x-msvideo;

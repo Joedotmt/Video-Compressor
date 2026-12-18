@@ -69,6 +69,25 @@ A blank value disables an action. Omitted actions retain their defaults. If the 
 
 The tests use Qt's offscreen platform, generated clips, native FFmpeg and FFprobe. They exercise the edit model, timeline and preview controls, save dialog, codecs, cancellation and output files.
 
-## Browser version
+## Desktop builds
 
-The existing Vite app and GitHub Pages build remain independent. Run `npm ci`, then `npm run dev` for the browser version or `npm test` for its tests.
+Build on x64 Windows for a standalone `.exe` or x86-64 Linux for both an AppImage and a Flatpak. The outputs in `build/releases/` include Python, Qt, FFmpeg and FFprobe. They are separate from the Pages site.
+
+Use a clean Python 3.13 environment and extract the matching `win64-gpl-shared` or `linux64-gpl-shared` archive from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases). Pass the directory containing `bin`, `lib` and `LICENSE.txt` to the build script. These builds used FFmpeg n9.1 at `c04ebf51dc`.
+
+On Linux, install `flatpak`, the Freedesktop 25.08 runtime and [appimagetool](https://github.com/AppImage/appimagetool). Use a Linux filesystem for the temporary build directory so symlinks work. Set `APPIMAGETOOL` and `APPIMAGE_RUNTIME` to use local copies of appimagetool and its x86-64 runtime.
+
+```sh
+python -m pip install PySide6-Addons==6.10.3 pyinstaller==6.22.3 Pillow==13.0.0
+python packaging/build.py path/to/extracted-ffmpeg
+```
+
+Run a packaged executable with `--self-test` to open the editor offscreen, encode a tiny H.264 clip and check it with FFprobe.
+
+The Flatpak ID is `mt.joe.VideoCompressor`. Install it with `flatpak install --user build/releases/mt.joe.VideoCompressor.flatpak`. The app has direct access to Videos and Downloads. Use the desktop file picker for videos and exports elsewhere. Flatpak stores the app's settings under `~/.var/app/mt.joe.VideoCompressor/config/`.
+
+## GitHub Pages
+
+Edit the three `href="#"` placeholders in [index.html](index.html) when the downloads are available. The homepage is a standalone HTML file. **Use legacy browser version** opens [legacy.html](legacy.html), which loads the original browser editor.
+
+Run `npm ci` and `npm run dev` to preview both pages, `npm test` to run the browser tests and `npm run build` to generate `dist/`. Pushing to `main` publishes that directory through GitHub Actions.
