@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import (QDesktopServices, QDragEnterEvent, QDragLeaveEvent,
                            QDropEvent, QPainter, QPixmap)
 from PySide6.QtTest import QTest
@@ -46,6 +46,17 @@ class QtTests(unittest.TestCase):
 
 
 class TimelineTests(QtTests):
+    def test_waveform_failure_restores_video_only_layout(self):
+        timeline = Timeline()
+        source = Source(640, 480, 25, 5, 1, 128, "h264")
+        original_height = timeline.height()
+        with patch("video_compressor.waveform.ffmpeg", return_value="/invalid/missing/ffmpeg"):
+            timeline.reset(source, Cuts(source.frames), Path("clip.mp4"))
+            QTest.qWait(100)
+        self.assertIsNone(timeline.waveform)
+        self.assertEqual(timeline.height(), original_height)
+        self.assertEqual(timeline.hit(QPointF(250, 50)), ("track", None))
+
     def test_ruler_labels_clear_the_zero_timestamp(self):
         timeline = Timeline()
         source = Source(1920, 1080, 30, 36, 2, 128, "h264")
@@ -579,6 +590,49 @@ class DesktopTests(QtTests):
         w.settings.codec.setCurrentIndex(0)
         self.assertTrue(w.settings.tune.isEnabled())
 
+    def test_waveform_alignment_and_scrubbing_inside_segment(self):
+        # A one-second tone starts at 1 s. The two channels would cancel in mono.
+        path = self.folder / "delayed stereo.mkv"
+        tone = "0.8*sin(2*PI*440*t)"
+        subprocess.run([ffmpeg(), "-v", "error", "-i", self.silent, "-itsoffset", "1",
+                        "-f", "lavfi", "-i", f"aevalsrc={tone}|-{tone}:d=1:s=48000",
+                        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s16le", path], check=True)
+        e, t = self.e, self.e.timeline
+        self.w.open_file(path)
+        self.wait(lambda: self.w.task is None and not e.loading)
+        self.assertIsNotNone(t.waveform)
+        self.wait(lambda: t.waveform.state() == QProcess.NotRunning)
+        self.assertFalse(any(t.waveform.levels[0][:1000]))
+        self.assertGreater(min(t.waveform.levels[0][1000:1999]), 200)
+        center = t.audio_top + t.audio_height // 2
+        for zoom, seconds in [(1, 0), (2, .25), (5, .7)]:
+            t.zoom_to(zoom, 0, seconds)
+            image = t.grab().toImage()
+            ratio = image.devicePixelRatio()
+
+            def color(frame):
+                return image.pixelColor(round(t.x(frame) * ratio), round((center - 7) * ratio)).name()
+
+            self.assertEqual(color(20), "#213b39")
+            self.assertEqual(color(30), "#73d4b8")
+        t.zoom_to(1)
+        e.seek(25)
+        e.mark(True)
+        e.seek(50)
+        e.mark(False)
+        t.grab()
+        cache = t.wave_cache
+        QTest.mousePress(t, Qt.LeftButton, pos=QPoint(round(t.x(34)), center))
+        QTest.mouseMove(t, QPoint(round(t.x(42)), center))
+        QTest.mouseRelease(t, Qt.LeftButton, pos=QPoint(round(t.x(42)), center))
+        self.assertEqual(t.playhead, 42)
+        self.assertEqual(e.cuts.kept(), [(25, 50)])
+        self.assertEqual(t.hit(t.nav().center()), ("nav", None))
+        e.toggle_mute()
+        self.w.settings.audio.setChecked(False)
+        t.grab()
+        self.assertIs(t.wave_cache, cache)
+
     def test_frame_stepping_and_final_scrub_position(self):
         e = self.e
         for index in (1, 25, 26, 24, 99):
@@ -699,6 +753,9 @@ class DesktopTests(QtTests):
             self.assertFalse(list(self.folder.glob(".render-*")))
 
     def test_proxy_and_silent_playback(self):
+        waveform = self.e.timeline.waveform
+        self.assertIsNotNone(waveform)
+        height = self.e.timeline.height()
         self.e.seek(25)
         self.e.mark(True)
         self.e.proxy.click()
@@ -708,6 +765,7 @@ class DesktopTests(QtTests):
         self.assertEqual(self.w.path, self.source)
         proxy = self.w.preview_path
         self.assertEqual(self.e.player.source().toLocalFile(), str(proxy))
+        self.assertIs(self.e.timeline.waveform, waveform)
         self.e.proxy.click()
         self.wait(lambda: not self.e.loading)
         self.assertEqual(self.e.player.source().toLocalFile(), str(self.source))
@@ -716,6 +774,9 @@ class DesktopTests(QtTests):
         self.wait(lambda: self.w.task is None and not self.e.loading)
         self.assertFalse(proxy.exists())
         self.assertFalse(self.w.settings.audio.isEnabled())
+        self.assertIsNone(self.e.timeline.waveform)
+        self.assertIsNone(self.e.timeline.wave_cache)
+        self.assertLess(self.e.timeline.height(), height)
         self.assertFalse(self.e.cuts.ranges)
         self.e.seek(25)
         self.e.mark(True)

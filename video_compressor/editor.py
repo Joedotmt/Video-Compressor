@@ -174,7 +174,7 @@ class Editor(QWidget):
         self.canvas.space = False
         self.model = Geometry(source)
         self.cuts = Cuts(source.frames)
-        self.timeline.reset(source, self.cuts)
+        self.timeline.reset(source, self.cuts, path)
         self.canvas.reset(self.model)
         self.mode.setCurrentIndex(0)
         self.kept_only.setChecked(False)

@@ -414,6 +414,7 @@ class Window(FramedWindow):
                 self.closing = True
                 self.runner.cancel()
             return
+        self.editor.timeline.stop_waveform()
         self.editor.player.stop()
         self.editor.player.setSource(QUrl())
         self.previews.cleanup()
