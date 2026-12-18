@@ -118,7 +118,7 @@ class Window(FramedWindow):
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.sidebar_toggle = QPushButton()
+        self.sidebar_toggle = QPushButton(objectName="sidebarToggle")
         self.sidebar_toggle.setAccessibleName("Compression sidebar")
         self.sidebar_toggle.setToolTip("Show or hide compression settings")
         self.sidebar_toggle.setIcon(transport_icon("M2 3h20v18H2z M4 5v14h10V5z"))
@@ -214,12 +214,16 @@ class Window(FramedWindow):
                 raise ValueError("The saved GPU is unavailable. Choose a render device in Settings.")
             if device and job.codec not in device.codecs:
                 raise ValueError(f"This GPU cannot encode {CODECS[job.codec]}. Change codec or choose CPU in Settings.")
-            w, h = job.size
-            self.message(f"MP4   ·   {w} × {h}   ·   {job.fps:.5g} fps   ·   {timecode(job.duration)}   ·   "
-                         f"≈ {display_size(job.target_mb)}   ·   {job.video_bps / 1000:,.0f} kbps video")
+            self.header.output.setText(f"MP4   ·   {job.video_bps / 1000:,.0f} kbps video")
+            self.header.outputinfo.set_details(job.size, job.fps, timecode(job.duration),
+                                               f"≈ {display_size(job.target_mb)}")
+            self.message("Ready")
             self.export_button.setEnabled(True)
             return job
         except ValueError as exc:
+            self.header.output.clear()
+            self.header.outputinfo.clear()
+            self.header.outputinfo.setToolTip("")
             self.message(str(exc), True)
             self.export_button.setEnabled(False)
             return None
@@ -380,10 +384,8 @@ class Window(FramedWindow):
             self.setWindowTitle(self.path.name)
             self.header.filename.setText(self.path.name)
             self.header.filename.setToolTip(str(self.path))
-            self.header.fileinfo.setText(
-                f"{result.width} × {result.height}   ·   {result.fps:.5g} fps   ·   "
-                f"{timecode(result.duration)}   ·   {result.size_mb:,.2f} MB")
-            self.header.fileinfo.setToolTip(self.header.fileinfo.text())
+            self.header.fileinfo.set_details((result.width, result.height), result.fps,
+                                             timecode(result.duration), f"{result.size_mb:,.2f} MB")
             self.header.fileinfo.show()
         self.busy(None)
         if self.path:
@@ -416,6 +418,7 @@ class Window(FramedWindow):
             return
         self.editor.timeline.clear_audio()
         self.editor.player.stop()
+        self.editor.audio.clear()
         self.editor.player.setSource(QUrl())
         self.previews.cleanup()
         super().closeEvent(event)

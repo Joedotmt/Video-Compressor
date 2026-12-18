@@ -1,4 +1,5 @@
 """Offscreen interaction tests with a real FFmpeg, FFprobe, Qt player and save dialog."""
+from array import array
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import (QDesktopServices, QDragEnterEvent, QDragLeaveEvent,
                            QDropEvent, QPainter, QPixmap)
+from PySide6.QtMultimedia import QAudioBufferOutput, QAudioFormat, QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QFileDialog, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QTabBar)
@@ -108,6 +110,8 @@ class HeaderTests(QtTests):
         window.show()
         QTest.qWait(20)
         self.assertFalse(window.sidebar_toggle.isVisible())
+        self.assertFalse(window.header.output.text())
+        self.assertFalse(window.header.outputinfo.text())
         self.assertFalse(window.export_button.isVisible())
         self.assertFalse(window.header.divider.isVisible())
         self.assertTrue(window.open_button.isVisible())
@@ -388,6 +392,9 @@ class DesktopTests(QtTests):
         s.reset_fps()
         self.assertEqual(w.validate().size, (80, 60))
         self.assertEqual(w.validate().fps, e.source.fps)
+        self.assertIn("80 × 60", w.header.outputinfo.text())
+        self.assertIn("kbps video", w.header.output.text())
+        self.assertTrue(w.header.outputinfo.alignment() & Qt.AlignRight)
         s.target.setText("1.5")
         e.seek(15)
         e.mark(True)
@@ -458,7 +465,8 @@ class DesktopTests(QtTests):
         e.resize_output(80, 60)
         self.wait(lambda: s.bitrate.text() != original_rate)
         self.assertLess(float(s.target.text()), original_size)
-        self.assertIn("KB", w.status.text())
+        self.assertIn("KB", w.header.outputinfo.text())
+        self.assertNotIn("KB", w.status.text())
         s.target.setFocus()
         s.target.selectAll()
         QTest.keyClicks(s.target, "1/2")
@@ -523,7 +531,7 @@ class DesktopTests(QtTests):
         self.assertIn("changed on disk", dialog.warning.text())
         dialog.reject()
         self.assertEqual(w.shortcuts_path.read_text(), "mark_in = K")
-        self.assertEqual(w.editor.bindings.label("mark_in"), "I")
+        self.assertEqual(w.editor.bindings.label("mark_in"), "I  /  Q")
         other = Preferences(w, w.devices, w.shortcuts_path, w.editor.bindings)
         w.shortcuts_path.write_text("mark_in = M")
         other.accept()
@@ -609,9 +617,9 @@ class DesktopTests(QtTests):
         w.settings.codec.setCurrentIndex(0)
         self.assertTrue(w.settings.tune.isEnabled())
 
-    def test_multitrack_waveforms_and_exports(self):
+    def three_tracks(self):
         # A different default in the input must not override the first-track rule.
-        path = self.folder / "three tracks.mp4"
+        path = self.folder / (self._testMethodName + ".mp4")
         tracks = [("Game", 330, .04), ("Chat", 550, .2), ("Mic", 880, .7)]
         args = [ffmpeg(), "-v", "error", "-i", self.silent]
         for _, frequency, amplitude in tracks:
@@ -621,6 +629,78 @@ class DesktopTests(QtTests):
             args += ["-map", f"{i+1}:a", f"-metadata:s:a:{i}", f"handler_name={name}",
                      f"-disposition:a:{i}", "default" if i == 1 else "0"]
         subprocess.run([*args, path], check=True)
+        return path, tracks
+
+    def test_play_checked_tracks_on_original_and_proxy(self):
+        path, tracks = self.three_tracks()
+        w, e, t = self.w, self.e, self.e.timeline
+        # Capture decoded audio from each Qt player without opening a sound device.
+        fmt = QAudioFormat()
+        fmt.setSampleFormat(QAudioFormat.Int16)
+        fmt.setSampleRate(48000)
+        fmt.setChannelCount(1)
+        samples = {}
+
+        def capture(player):
+            if player.audioBufferOutput():
+                return
+            output = QAudioBufferOutput(fmt, player)
+            samples[player] = array("h")
+            output.audioBufferReceived.connect(
+                lambda buf: samples[player].frombytes(bytes(buf.constData())) if buf.isValid() else None)
+            player.setAudioBufferOutput(output)
+
+        def check_sound(player, index):
+            # Ignore the first 100 ms, including buffers queued before a live switch.
+            self.wait(lambda: len(samples.get(player, ())) >= 14400)
+            chunk = samples[player][-9600:]
+            crossings = sum(a < 0 <= b for a, b in zip(chunk, chunk[1:]))
+            self.assertAlmostEqual(crossings * 5, tracks[index][1], delta=12)
+
+        with patch.object(e.audio, "attach_output", capture):
+            capture(e.player)
+            w.open_file(path)
+            self.wait(lambda: not w.task and not e.loading)
+            self.assertEqual(e.player.activeAudioTrack(), 0)
+            t.audio_rows[2].click()
+            e.play()
+            check_sound(e.player, 0)
+            check_sound(e.audio.extra[2], 2)
+            self.assertEqual(e.audio.extra[2].activeVideoTrack(), -1)
+            self.assertLess(abs(e.audio.extra[2].position() - e.player.position()), 100)
+            t.audio_rows[0].click()
+            self.assertFalse(e.audio.extra)
+            self.assertEqual(e.player.activeAudioTrack(), 2)
+            samples[e.player] = array("h")
+            check_sound(e.player, 2)
+            t.audio_rows[2].click()
+            self.assertEqual(e.player.activeAudioTrack(), -1)
+            self.assertTrue(e.player.isPlaying())
+            self.assertFalse(w.settings.audio_panel.body.isVisible())
+            self.assertTrue(w.settings.audio.isVisible())
+            self.assertFalse(w.settings.audio_size.isVisible())
+            self.assertFalse(w.settings.audio_kbps.isVisible())
+            t.select_audio((1, 2))
+            self.assertTrue(w.settings.audio_kbps.isVisible())
+            e.seek(25)
+            self.assertFalse(e.audio.extra[2].isPlaying())
+            e.proxy.click()
+            self.wait(lambda: not w.task and not e.loading)
+            self.assertEqual(len(e.player.audioTracks()), 3)
+            self.assertEqual(e.player.activeAudioTrack(), 1)
+            samples[e.player] = array("h")
+            e.play()
+            check_sound(e.player, 1)
+            check_sound(e.audio.extra[2], 2)
+            self.assertGreater(e.audio.extra[2].position(), 1000)
+            w.settings.audio.click()
+            self.assertFalse(e.audio.extra)
+            self.assertEqual(e.player.activeAudioTrack(), -1)
+            self.assertFalse(e.audio.timer.isActive())
+            e.player.pause()
+
+    def test_multitrack_waveforms_and_exports(self):
+        path, tracks = self.three_tracks()
         w, t, s = self.w, self.e.timeline, self.w.settings
         w.open_file(path)
         self.wait(lambda: w.task is None and all(row.finished for row in t.audio_rows))
@@ -689,8 +769,23 @@ class DesktopTests(QtTests):
                         "-c", "copy", path], check=True)
         w = self.w
         w.open_file(path)
-        self.wait(lambda: w.task is None)
+        self.wait(lambda: w.task is None and not self.e.loading)
         self.e.timeline.audio_rows[1].click()
+        # If playback passes the end of the shorter track, seeking back
+        # into the tone must start it again along with the video.
+        def capture(player):
+            if not player.audioBufferOutput():
+                player.setAudioBufferOutput(QAudioBufferOutput(player))
+
+        with patch.object(self.e.audio, "attach_output", capture):
+            self.e.seek(42)
+            self.e.play()
+            extra = self.e.audio.extra[1]
+            self.wait(lambda: extra.mediaStatus() == QMediaPlayer.EndOfMedia)
+            self.e.seek(30)
+            self.e.play()
+            self.wait(lambda: extra.isPlaying() and 1200 <= extra.position() < 2000)
+            self.e.player.pause()
         w.settings.speed.setText("2")
 
         def render_second_track(name):
@@ -769,6 +864,36 @@ class DesktopTests(QtTests):
         self.assertFalse(e.seek_timer.isActive())
         self.wait(lambda: round(e.canvas.frame.startTime() * 25 / 1e6) == 62)
 
+    def test_selection_follows_playhead_and_new_shortcuts(self):
+        e, t = self.e, self.e.timeline
+        t.setFocus()
+        for frame, key in [(5, Qt.Key_Q), (30, Qt.Key_W), (50, Qt.Key_I), (90, Qt.Key_O)]:
+            e.seek(frame)
+            QTest.keyClick(t, key)
+        self.assertEqual(e.cuts.kept(), [(5, 30), (50, 90)])
+        e.seek(15)
+        self.assertEqual(e.label.text(), "Segment 1")
+        QTest.keyClick(t, Qt.Key_S)
+        self.assertEqual(e.cuts.selected, 1)
+        e.step(-1)
+        self.assertEqual(e.cuts.selected, 0)
+        e.step(1)
+        self.assertEqual(e.cuts.selected, 1)
+        e.seek(35)
+        self.assertIsNone(e.cuts.selected)
+        self.assertFalse(e.inspector.isVisible())
+        QTest.mouseClick(t, Qt.LeftButton, pos=QPoint(round(t.x(75)), 12))
+        self.assertEqual(e.cuts.selected, 2)
+        self.assertEqual(e.label.text(), "Segment 3")
+        self.assertEqual(e.boundaries[0].text(), "00:00:02.000")
+        QTest.keyClick(t, Qt.Key_R)
+        self.assertEqual(e.canvas.tool, "Scale")
+        t.select_audio(())
+        e.seek(48)
+        e.play()
+        self.wait(lambda: e.cuts.selected == 2)
+        e.player.pause()
+
     def test_shortcuts_segment_drag_and_crop(self):
         e, t = self.e, self.e.timeline
         t.setFocus()
@@ -787,7 +912,7 @@ class DesktopTests(QtTests):
         e.boundaries[0].editingFinished.emit()
         self.assertEqual(e.cuts.ranges[0].start, 31)
         e.seek(40)
-        QTest.keyClick(t, Qt.Key_B)
+        QTest.keyClick(t, Qt.Key_S)
         QTest.keyClick(t, Qt.Key_Delete)
         self.assertEqual(e.cuts.kept(), [(31, 40), (75, 100)])
         QTest.keyClick(t, Qt.Key_Equal)

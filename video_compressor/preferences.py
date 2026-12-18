@@ -1,12 +1,12 @@
 """Application settings, separate from the current video's compression options."""
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QDialog, QFrame, QHeaderView, QLabel,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from .devices import CODECS
 from .shortcuts import ACTIONS, DEFAULT_TEXT, Bindings, read_shortcuts, save_shortcuts
-from .widgets import button, row
+from .widgets import ComboBox, button, row
 
 
 class Preferences(QDialog):
@@ -24,7 +24,7 @@ class Preferences(QDialog):
         panel = QFrame(objectName="panel")
         render = QVBoxLayout(panel)
         render.addWidget(QLabel("Render device", objectName="heading"))
-        self.device = QComboBox()
+        self.device = ComboBox()
         self.device.setAccessibleName("Render device")
         self.device.currentIndexChanged.connect(self.device_hint)
         self.refresh = button("Rescan", devices.refresh, "Check available GPUs and codecs")

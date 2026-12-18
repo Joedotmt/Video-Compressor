@@ -1,15 +1,16 @@
 """Trim and crop workspace, transport and keyboard commands."""
 from PySide6.QtCore import QEvent, QTimer, QUrl, Qt, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QHBoxLayout, QLabel, QLineEdit, QSlider, QVBoxLayout, QWidget)
 
 from .encoder import expression, number
 from .model import Crop, Cuts, Geometry, clamp, parse_time, timecode
+from .playback import PreviewAudio
 from .preview import Canvas
 from .shortcuts import Bindings
 from .timeline import Timeline
-from .widgets import button, field, flexible_label, row, transport_icon
+from .widgets import ComboBox, button, field, flexible_label, row, transport_icon
 
 
 class Editor(QWidget):
@@ -24,7 +25,7 @@ class Editor(QWidget):
         self.errors = {}
         self.player = QMediaPlayer(self)
         self.sink = QVideoSink(self)
-        self.audio = None
+        self.audio = PreviewAudio(self.player)
         self.loading = False
         self.player.setVideoSink(self.sink)
         self.canvas = Canvas()
@@ -33,6 +34,7 @@ class Editor(QWidget):
         self.seek_timer.timeout.connect(self.send_seek)
         self.timeline.seek.connect(self.seek)
         self.timeline.changed.connect(self.update_cuts)
+        self.timeline.audio_changed.connect(self.select_audio)
         self.canvas.edited.connect(self.sync_size)
         self.canvas.pause.connect(self.player.pause)
         self.sink.videoFrameChanged.connect(self.frame_changed)
@@ -81,7 +83,7 @@ class Editor(QWidget):
         self.crop_fields = [field(label, 66) for label in ("Crop X", "Crop Y", "Crop width", "Crop height")]
         for i, widget in enumerate(self.crop_fields):
             widget.editingFinished.connect(lambda index=i: self.crop_input(index))
-        self.ratio = QComboBox()
+        self.ratio = ComboBox()
         self.ratio.addItems(["Free", "Original", "1:1", "16:9", "9:16", "4:3", "3:4"])
         self.ratio.activated.connect(self.fit_ratio)
         self.scale_fields = [field("Output width", 78), field("Output height", 78)]
@@ -147,7 +149,7 @@ class Editor(QWidget):
         self.label = QLabel()
         self.boundaries = [field(f"Selected segment {k}", 115) for k in ("In", "Out")]
         for i, widget in enumerate(self.boundaries):
-            widget.setMinimumWidth(104)
+            widget.setMinimumWidth(92)
             widget.editingFinished.connect(lambda index=i: self.boundary_input(index))
         self.length = QLabel()
         self.inspector = row(self.label, "In", self.boundaries[0], "Out", self.boundaries[1], self.length,
@@ -156,7 +158,7 @@ class Editor(QWidget):
                              button("Set Out", lambda: self.mark(False), binding="mark_out"),
                              button("Split", self.split, binding="split"),
                              button("Reset", self.reset_trim, "Clear trim points"), None, self.inspector))
-        self.mode = QComboBox()
+        self.mode = ComboBox()
         self.mode.addItems(["Keep", "Remove"])
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.kept_only = QCheckBox("Preview kept segments only")
@@ -190,12 +192,14 @@ class Editor(QWidget):
     def set_media(self, path):
         self.seek_timer.stop()
         self.player.stop()
+        self.audio.clear()
         self.loading = True
         self.player.setSource(QUrl.fromLocalFile(str(path)))
 
     def media_status(self, status):
         if status == QMediaPlayer.LoadedMedia and self.loading:
             self.loading = False
+            self.select_audio()
             self.player.pause()
             self.send_seek()
         elif status == QMediaPlayer.EndOfMedia and self.source:
@@ -206,11 +210,14 @@ class Editor(QWidget):
         self.canvas.update()
         self.notice.emit(message)
 
+    def select_audio(self):
+        if not self.loading:
+            self.audio.select(self.timeline.selected_audio)
+
     def set_volume(self, value):
         if value:
             self.previous_volume = value
-        if self.audio:
-            self.audio.setVolume(value / 100)
+        self.audio.set_volume(value / 100)
         self.mute.setText("Mute" if value else "Unmute")
         self.volume.setToolTip(f"Preview volume {value}%")
 
@@ -222,6 +229,14 @@ class Editor(QWidget):
 
     def set_head(self, frame):
         self.timeline.playhead = clamp(frame, 0, self.source.frames)
+        if self.timeline.drag not in ("segment", "in", "out"):
+            index = next((i for i, segment in enumerate(self.cuts.ranges)
+                          if segment.start <= self.timeline.playhead < segment.end), None)
+            if index != self.cuts.selected:
+                self.cuts.selected = index
+                if "Trim" in self.errors:
+                    self.changed.emit()
+                self.update_inspector()
         if not self.position.hasFocus():
             self.position.setText(timecode(self.source.seconds(self.timeline.playhead)))
         self.timeline.update()
@@ -233,6 +248,7 @@ class Editor(QWidget):
         # just inside the requested frame while keeping edit times exact.
         ms = int(seconds * 1000) + (1 if 0 < seconds < self.source.duration else 0)
         self.player.setPosition(ms)
+        self.audio.sync(seek=True)
 
     def seek(self, frame, final=True):
         self.player.pause()
@@ -267,10 +283,8 @@ class Editor(QWidget):
             self.seek(0)
         if self.seek_timer.isActive():
             self.send_seek()
-        if self.source.audio_tracks and not self.audio:
-            self.audio = QAudioOutput(self)
-            self.set_volume(self.volume.value())
-            self.player.setAudioOutput(self.audio)
+        if self.audio.tracks:
+            self.audio.attach_output(self.player)
         self.player.play()
 
     def frame_changed(self, video):
@@ -388,7 +402,7 @@ class Editor(QWidget):
         self.cuts.remove = bool(index)
         self.update_cuts()
 
-    def update_cuts(self):
+    def update_inspector(self):
         self.clear_errors("Trim", self.boundaries)
         s = self.cuts.selection
         self.inspector.setVisible(s is not None)
@@ -398,6 +412,10 @@ class Editor(QWidget):
             self.boundaries[0].setText(timecode(seconds(s.start)))
             self.boundaries[1].setText(timecode(seconds(s.end)))
             self.length.setText(timecode(seconds(s.end) - seconds(s.start)))
+
+    def update_cuts(self):
+        self.update_inspector()
+        seconds = self.source.seconds
         try:
             self.kept = self.cuts.kept()
             length = sum(seconds(b) - seconds(a) for a, b in self.kept)

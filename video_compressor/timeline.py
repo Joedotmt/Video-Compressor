@@ -10,7 +10,7 @@ from .waveform import Waveform
 
 
 class AudioRow(QCheckBox):
-    """The checkbox controls export only. The waveform always shows the source."""
+    """Include this track in playback and export, keeping its waveform visible."""
 
     def __init__(self, parent, track):
         super().__init__(parent)
@@ -23,7 +23,7 @@ class AudioRow(QCheckBox):
         name = track.title or track.language
         number = track.index + 1
         self.label = f"{number} · {name}" if name else f"Audio {number}"
-        description = f"Export audio track {number}"
+        description = f"Play and export audio track {number}"
         if name:
             description += f" · {name}"
         self.setAccessibleName(description)
@@ -252,7 +252,7 @@ class Timeline(QWidget):
             video_height = self.video_bottom - self.track_top
             p.drawText(0, self.track_top, self.gutter, video_height, Qt.AlignCenter, "Video")
             if self.audio_rows:
-                p.drawText(0, 0, self.gutter, 28, Qt.AlignCenter, "Export")
+                p.drawText(0, 0, self.gutter, 28, Qt.AlignCenter, "Include")
             p.setClipRect(self.gutter, 0, self.viewport + 6, self.height())
             p.fillRect(self.gutter, 0, self.viewport + 6, 28, QColor("#222222"))
             self._ruler(p)

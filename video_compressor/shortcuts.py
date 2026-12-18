@@ -7,9 +7,9 @@ ACTIONS = {
     "open": ("Open video", "Ctrl+O"),
     "export": ("Choose export location", "Ctrl+E"),
     "settings": ("Settings", "F1 | Ctrl+,"),
-    "mark_in": ("Set In at playhead", "I"),
-    "mark_out": ("Set Out at playhead", "O"),
-    "split": ("Split at playhead", "B"),
+    "mark_in": ("Set In at playhead", "I | Q"),
+    "mark_out": ("Set Out at playhead", "O | W"),
+    "split": ("Split at playhead", "S"),
     "delete": ("Delete selected segment", "Del"),
     "play": ("Play or pause · hold and drag to pan", "Space"),
     "previous": ("Previous frame", ","),
@@ -20,7 +20,7 @@ ACTIONS = {
     "zoom_out": ("Zoom timeline out", "-"),
     "fit_timeline": ("Fit timeline", "\\"),
     "crop": ("Crop", "V"),
-    "scale": ("Scale", "S"),
+    "scale": ("Scale", "R"),
     "hand": ("Hand", "H"),
     "fit_preview": ("Fit preview", "Z"),
     "select": ("Select rectangle", "Return | Enter"),
@@ -35,11 +35,17 @@ ACTIONS = {
     "fast_down": ("Adjust down ×10", "Shift+Down"),
 }
 
-DEFAULT_TEXT = """# One shortcut per action, e.g. mark_in = Ctrl+I
+
+def shortcut_template(overrides):
+    return """# One shortcut per action, e.g. mark_in = Ctrl+I
 # Separate alternatives with | or leave a value blank to disable.
 # Omitted actions use defaults. Lines starting with # are comments.
 
-""" + "".join(f"{key} = {default}\n" for key, (_, default) in ACTIONS.items())
+""" + "".join(f"{key} = {overrides.get(key, default)}\n" for key, (_, default) in ACTIONS.items())
+
+
+DEFAULT_TEXT = shortcut_template({})
+PREVIOUS_DEFAULTS = shortcut_template({"mark_in": "I", "mark_out": "O", "split": "B", "scale": "S"})
 
 
 class Bindings:
@@ -90,14 +96,20 @@ class Bindings:
                 suffix = f" ({label})" if label else ""
                 btn.setToolTip(ACTIONS[action][0] + suffix)
                 if action in ("mark_in", "mark_out"):
-                    btn.setText(("Set In" if action == "mark_in" else "Set Out") + suffix)
+                    btn.setText(("Set In" if action == "mark_in" else "Set Out") + suffix.replace("  /  ", "/"))
 
 
 def read_shortcuts(path):
     try:
-        return path.read_text(encoding="utf-8-sig")
+        text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return DEFAULT_TEXT
+    # Older installs saved all the defaults when opening the reference file.
+    # Only migrate an exact copy, never a user's edited bindings.
+    if text == PREVIOUS_DEFAULTS:
+        save_shortcuts(path, DEFAULT_TEXT)
+        return DEFAULT_TEXT
+    return text
 
 
 def save_shortcuts(path, text):

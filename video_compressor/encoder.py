@@ -242,7 +242,7 @@ def command(job, path, device=None):
 
 
 def preview_command(path):
-    return ["-i", str(path), "-map", "0:V:0", "-map", "0:a:0?", "-vf",
+    return ["-i", str(path), "-map", "0:V:0", "-map", "0:a?", "-vf",
             "scale='trunc(min(iw,960)/2)*2':-2", "-pix_fmt", "yuv420p",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25", "-g", "15",
             "-c:a", "aac", "-b:a", "96k"]

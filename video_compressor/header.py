@@ -11,14 +11,30 @@ class ElidedLabel(QLabel):
     def __init__(self, mode):
         super().__init__()
         self.mode = mode
+        self.compact = ()
         self.setTextFormat(Qt.PlainText)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def set_details(self, size, fps, duration, amount):
+        resolution = f"{size[0]} × {size[1]}"
+        rate = f"{fps:.5g} fps"
+        self.setText("   ·   ".join((resolution, rate, duration, amount)))
+        self.setToolTip(self.text())
+        short = resolution.replace(" ", "")
+        self.compact = (" · ".join((short, rate, duration, amount)),
+                        " · ".join((short, rate, amount)), " · ".join((short, amount)))
 
     def paintEvent(self, event):
         with QPainter(self) as painter:
             painter.setPen(self.palette().windowText().color())
-            text = self.fontMetrics().elidedText(self.text(), self.mode, self.width())
-            painter.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, text)
+            metrics = self.fontMetrics()
+            text = self.text()
+            for shorter in self.compact:
+                if metrics.horizontalAdvance(text) <= self.width():
+                    break
+                text = shorter
+            text = metrics.elidedText(text, self.mode, self.width())
+            painter.drawText(self.rect(), self.alignment(), text)
 
 
 def window_icon(action):
@@ -52,23 +68,27 @@ class HeaderBar(QFrame):
         self.fileinfo = ElidedLabel(Qt.ElideRight)
         self.fileinfo.setObjectName("muted")
         self.fileinfo.hide()
+        self.output = ElidedLabel(Qt.ElideRight)
+        self.output.setObjectName("heading")
+        self.outputinfo = ElidedLabel(Qt.ElideLeft)
+        self.outputinfo.setObjectName("muted")
+        output_details = QVBoxLayout()
+        output_details.setSpacing(0)
+        for label in (self.output, self.outputinfo):
+            label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            output_details.addWidget(label)
         self.setMinimumHeight(40)
         details = QVBoxLayout()
         details.setSpacing(0)
         details.addWidget(self.filename)
         details.addWidget(self.fileinfo)
-        left = QHBoxLayout()
-        left.setContentsMargins(0, 4, 0, 4)
-        left.setSpacing(12)
-        left.addWidget(choose)
-        left.addLayout(details, 1)
         right = QHBoxLayout()
         right.setContentsMargins(0, 4, 0, 4)
         right.setSpacing(4)
-        right.addWidget(sidebar_toggle)
-        right.addSpacing(4)
         right.addWidget(export)
         right.addWidget(cancel)
+        right.addSpacing(4)
+        right.addWidget(sidebar_toggle)
         self.divider = QFrame(objectName="divider")
         self.divider.setFixedSize(1, 20)
         right.addSpacing(4)
@@ -84,7 +104,9 @@ class HeaderBar(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 0, 8, 0)
         layout.setSpacing(12)
-        layout.addLayout(left, 1)
+        layout.addWidget(choose)
+        layout.addLayout(details, 1)
+        layout.addLayout(output_details, 1)
         layout.addLayout(right)
 
     @staticmethod

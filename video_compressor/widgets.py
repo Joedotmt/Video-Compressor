@@ -1,9 +1,29 @@
 """Common compact controls and the Archive Studio dark workspace palette."""
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QSizePolicy)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QHBoxLayout, QLabel,
+                               QLineEdit, QListView, QPushButton, QSizePolicy)
+
+
+class ComboBox(QComboBox):
+    """Keep Qt's keyboard and popup handling with a flat list and chevron."""
+
+    def __init__(self):
+        super().__init__()
+        self.setView(QListView())
+        self.view().setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.view().setMouseTracking(True)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.translate(self.width() - 13, self.height() / 2)
+            if self.view().isVisible():
+                painter.rotate(180)
+            painter.setPen(QPen(self.palette().text(), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.drawPolyline(QPolygonF([QPointF(-4, -2), QPointF(0, 2), QPointF(4, -2)]))
 
 
 def transport_icon(path):
@@ -107,6 +127,17 @@ def apply_theme(app: QApplication):
         QLineEdit, QComboBox {background:#2c2c2c; padding:2px 6px;}
         QLineEdit:hover, QComboBox:hover {border-color:#6d6d6d;}
         QPushButton:focus, QLineEdit:focus, QComboBox:focus {border-color:#5681ff;}
+        QPushButton#sidebarToggle {border-color:#444;}
+        QPushButton#sidebarToggle:hover, QPushButton#sidebarToggle:focus {border-color:#747474;}
+        ComboBox {background:#323232; padding:2px 6px 2px 8px; border-radius:4px;}
+        ComboBox::drop-down {width:24px; border:none;}
+        ComboBox::down-arrow {image:none;}
+        ComboBox:hover, ComboBox:on {background:#393939; border-color:#686868;}
+        ComboBox QAbstractItemView {background:#292929; border:1px solid #525252;
+                                    padding:3px; outline:none; selection-background-color:#3e517c;}
+        ComboBox QAbstractItemView::item {min-height:26px; padding:1px 7px; border-radius:3px;}
+        ComboBox QAbstractItemView::item:hover {background:#414141;}
+        ComboBox QAbstractItemView::item:selected {background:#3e517c; color:#fff;}
         QPushButton:disabled, QLineEdit:disabled, QComboBox:disabled {background:#222; color:#828282;}
         QProgressBar {background:#111; border:1px solid #111; border-radius:3px; text-align:center;}
         QProgressBar::chunk {background:#5681ff;}

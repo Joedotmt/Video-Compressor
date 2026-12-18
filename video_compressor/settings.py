@@ -1,10 +1,10 @@
 """Export controls for the sidebar beside the video preview."""
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from .encoder import AV1_PRESETS, BITS_PER_MB, PRESETS, TUNES, expression, plan
-from .widgets import button, field, row
+from .widgets import ComboBox, button, field, row
 
 
 def display_size(mb):
@@ -34,13 +34,13 @@ class Settings(QWidget):
         self.speed = field("Playback speed", 100)
         self.audio_kbps = field("Audio bitrate per exported track", 100)
         self.audio = QCheckBox("Include audio")
-        self.audio.setToolTip("Use the checkboxes beside the waveforms to choose which tracks to export.")
+        self.audio.setToolTip("Use the checkboxes beside the waveforms to choose tracks for playback and export.")
         self.audio.toggled.connect(self.toggle_audio)
         self.editor.timeline.audio_changed.connect(self.sync_audio)
         self.bitrate = QLabel()
         self.audio_size = QLabel()
         self.audio_size.setToolTip("The audio portion of the estimated file size is independent of video resolution.")
-        self.codec, self.preset, self.tune = QComboBox(), QComboBox(), QComboBox()
+        self.codec, self.preset, self.tune = ComboBox(), ComboBox(), ComboBox()
         for label, key in zip(("H.264 (Compatibility)", "H.265 (Smaller files)", "AV1 (Smallest files)"), TUNES):
             self.codec.addItem(label, key)
         self.codec.currentIndexChanged.connect(self.encoder_options)
@@ -58,8 +58,9 @@ class Settings(QWidget):
         layout.addWidget(row(QLabel("Frame rate", objectName="heading"), None, self.fps, "fps",
                              button("Reset", self.reset_fps, "Restore the source frame rate"),
                              name="panel", margin=7))
-        layout.addWidget(self.panel(self.audio, button("Reset", self.reset_audio), [
-            ("Bitrate per track", self.audio_kbps, "kbps"), ("Estimated audio size", self.audio_size, "")]))
+        self.audio_panel = self.panel(self.audio, button("Reset", self.reset_audio), [
+            ("Bitrate per track", self.audio_kbps, "kbps"), ("Estimated audio size", self.audio_size, "")])
+        layout.addWidget(self.audio_panel)
         layout.addWidget(self.advanced_panel())
         layout.addStretch()
 
@@ -81,13 +82,18 @@ class Settings(QWidget):
     @staticmethod
     def panel(title, control, rows):
         panel = QFrame(objectName="panel")
-        grid = QGridLayout(panel)
-        grid.setContentsMargins(10, 6, 10, 9)
-        grid.setSpacing(6)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(10, 6, 10, 9)
+        layout.setSpacing(6)
         if isinstance(title, str):
             title = QLabel(title, objectName="heading")
-        grid.addWidget(row(title, None, control, name="head", margin=0), 0, 0, 1, 3)
-        for i, (name, widget, unit) in enumerate(rows, 1):
+        layout.addWidget(row(title, None, control, name="head", margin=0))
+        panel.body = QWidget()
+        layout.addWidget(panel.body)
+        grid = QGridLayout(panel.body)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(6)
+        for i, (name, widget, unit) in enumerate(rows):
             grid.addWidget(QLabel(name), i, 0)
             grid.addWidget(widget, i, 1, 1, 1 if unit else 2, Qt.AlignRight)
             if unit:
@@ -174,6 +180,7 @@ class Settings(QWidget):
             self.audio.setChecked(bool(selected))
             self.audio.setText(f"Include audio ({len(selected)}/{total})" if total > 1 else "Include audio")
         self.audio_kbps.setEnabled(bool(selected))
+        self.audio_panel.body.setVisible(bool(selected))
         self.changed.emit()
 
     def reset_fps(self):

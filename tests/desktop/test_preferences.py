@@ -1,12 +1,14 @@
 """Portable checks for the text format and hardware encoder selection."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from subprocess import CompletedProcess
 
 from video_compressor.devices import Device, probe_device
 from video_compressor.encoder import command, plan
 from video_compressor.model import AudioTrack, Cuts, Geometry, Source
-from video_compressor.shortcuts import ACTIONS, DEFAULT_TEXT, Bindings
+from video_compressor.shortcuts import ACTIONS, DEFAULT_TEXT, Bindings, read_shortcuts
 
 
 class ShortcutTests(unittest.TestCase):
@@ -24,6 +26,21 @@ class ShortcutTests(unittest.TestCase):
                      "mark_in = J\nmark_in = K", "mark_in = ctrl+o", "mark_in = | K", "bad line"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 Bindings(text)
+
+    def test_only_unchanged_previous_defaults_are_migrated(self):
+        previous = {"mark_in": "I", "mark_out": "O", "split": "B", "scale": "S"}
+        old = DEFAULT_TEXT
+        for key, value in previous.items():
+            old = old.replace(f"{key} = {ACTIONS[key][1]}\n", f"{key} = {value}\n")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "shortcuts.txt"
+            path.write_text(old)
+            self.assertEqual(read_shortcuts(path), DEFAULT_TEXT)
+            self.assertEqual(path.read_text(), DEFAULT_TEXT)
+            custom = old.replace("mark_in = I", "mark_in = K")
+            path.write_text(custom)
+            self.assertEqual(read_shortcuts(path), custom)
+            self.assertEqual(path.read_text(), custom)
 
 
 class GPUCommands(unittest.TestCase):
