@@ -95,8 +95,6 @@ class Bindings:
                 label = self.label(action)
                 suffix = f" ({label})" if label else ""
                 btn.setToolTip(ACTIONS[action][0] + suffix)
-                if action in ("mark_in", "mark_out"):
-                    btn.setText(("Set In" if action == "mark_in" else "Set Out") + suffix.replace("  /  ", "/"))
 
 
 def read_shortcuts(path):

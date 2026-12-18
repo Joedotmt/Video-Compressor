@@ -59,7 +59,7 @@ def window_icon(action):
 
 
 class HeaderBar(QFrame):
-    def __init__(self, window, choose, sidebar_toggle, export, cancel):
+    def __init__(self, window, choose, menu, export, cancel):
         super().__init__(window, objectName="header")
         self.press = None
         self.drag_offset = None
@@ -88,7 +88,7 @@ class HeaderBar(QFrame):
         right.addWidget(export)
         right.addWidget(cancel)
         right.addSpacing(4)
-        right.addWidget(sidebar_toggle)
+        right.addWidget(menu)
         self.divider = QFrame(objectName="divider")
         self.divider.setFixedSize(1, 20)
         right.addSpacing(4)
@@ -172,7 +172,7 @@ class FramedWindow(QMainWindow):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setMouseTracking(True)
         # A transparent rim passes mouse events to the window even where the
-        # header, preview or footer would normally receive them first.
+        # header, preview or trim controls would normally receive them first.
         self.rim = QWidget(self)
         self.rim.setMouseTracking(True)
         self.update_frame()

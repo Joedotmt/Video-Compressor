@@ -6,9 +6,9 @@ import time
 from PySide6.QtCore import QMimeDatabase, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer, QtSvg
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel,
-                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
-                               QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel, QMenu,
+                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+                               QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .devices import CODECS, RenderDevices
 from .editor import Editor
@@ -118,20 +118,32 @@ class Window(FramedWindow):
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.sidebar_toggle = QPushButton(objectName="sidebarToggle")
-        self.sidebar_toggle.setAccessibleName("Compression sidebar")
-        self.sidebar_toggle.setToolTip("Show or hide compression settings")
-        self.sidebar_toggle.setIcon(transport_icon("M2 3h20v18H2z M4 5v14h10V5z"))
-        self.sidebar_toggle.setCheckable(True)
-        self.sidebar_toggle.setChecked(True)
+        self.menu_button = QPushButton(objectName="appMenu")
+        self.menu_button.setAccessibleName("Menu")
+        self.menu_button.setToolTip("Menu")
+        self.menu_button.setIcon(transport_icon("M3 5h18v2H3z M3 11h18v2H3z M3 17h18v2H3z"))
+        menu = QMenu(self.menu_button)
+        menu.addAction("Processing Details", self.log_dialog.show)
+        menu.addAction("Settings", self.show_settings)
+        self.menu_button.setMenu(menu)
         self.open_button = button("Choose Video…", self.choose, binding="open")
         self.export_button = button("Export…", self.export, binding="export")
         self.export_button.setObjectName("primary")
         self.export_button.setEnabled(False)
         self.cancel = button("Cancel", lambda: self.runner.cancel())
         self.cancel.hide()
-        self.header = HeaderBar(self, self.open_button, self.sidebar_toggle, self.export_button, self.cancel)
+        self.header = HeaderBar(self, self.open_button, self.menu_button, self.export_button, self.cancel)
         layout.addWidget(self.header)
+        self.status = flexible_label()
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(200)
+        self.reveal = button("Open folder", self.show_output)
+        self.reveal.hide()
+        self.dismiss = button("×", lambda: self.message(""), "Dismiss message")
+        self.dismiss.setAccessibleName("Dismiss message")
+        self.notification = row(self.status, self.bar, self.reveal, self.dismiss, name="notification", margin=3)
+        self.notification.hide()
+        layout.addWidget(self.notification)
         self.pages = QStackedWidget()
         self.editor = Editor()
         self.settings = Settings(self.editor)
@@ -143,24 +155,20 @@ class Window(FramedWindow):
         scrollbar_width = self.sidebar.verticalScrollBar().sizeHint().width()
         self.sidebar.setFixedWidth(self.settings.preferred_width() + scrollbar_width)
         self.settings.advanced.toggled.connect(self.reveal_advanced, Qt.QueuedConnection)
+        self.sidebar_toggle = QToolButton(objectName="sidebarToggle", checkable=True)
+        self.sidebar_toggle.setFixedWidth(16)
+        self.sidebar_toggle.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.sidebar_toggle.setCursor(Qt.PointingHandCursor)
+        self.editor.preview_row.addWidget(self.sidebar_toggle)
         self.editor.preview_row.addWidget(self.sidebar)
-        self.sidebar_toggle.toggled.connect(self.sidebar.setVisible)
+        self.sidebar_toggle.toggled.connect(self.toggle_sidebar)
+        self.sidebar_toggle.setChecked(True)
         empty = QWidget()
         self.drop_zone = DropZone(self.choose, self.windowIcon())
         QVBoxLayout(empty).addWidget(self.drop_zone, alignment=Qt.AlignCenter)
         self.pages.addWidget(empty)
         self.pages.addWidget(self.editor)
         layout.addWidget(self.pages, 1)
-        self.status = flexible_label()
-        self.status.setText("Ready")
-        self.bar = QProgressBar()
-        self.bar.setFixedWidth(200)
-        self.bar.hide()
-        self.reveal = button("Open folder", self.show_output)
-        self.reveal.hide()
-        layout.addWidget(row(self.status, self.bar, self.reveal,
-                             button("Processing Details", self.log_dialog.show),
-                             button("Settings", self.show_settings, binding="settings"), name="footer"))
         self.busy(None)
         self.editor.changed.connect(self.dirty)
         self.editor.notice.connect(self.message)
@@ -187,9 +195,19 @@ class Window(FramedWindow):
                     min(self.height(), self.screen().availableGeometry().height() - 50))
 
     def message(self, text, error=False):
+        self.reveal.hide()
         self.status.setText(text)
         self.status.setToolTip(text)
         self.status.setStyleSheet("color:#ffab91" if error else "color:#bbb")
+        self.notification.setVisible(bool(text))
+
+    def toggle_sidebar(self, visible):
+        self.sidebar.setVisible(visible)
+        tip = "Hide compression settings" if visible else "Show compression settings"
+        self.sidebar_toggle.setAccessibleName(tip)
+        self.sidebar_toggle.setToolTip(tip)
+        arrow = "M8 5l7 7-7 7-1.6-1.6 5.4-5.4-5.4-5.4z" if visible else "M16 5l-7 7 7 7 1.6-1.6-5.4-5.4 5.4-5.4z"
+        self.sidebar_toggle.setIcon(transport_icon(arrow))
 
     def reveal_advanced(self, expanded):
         if expanded:
@@ -217,7 +235,7 @@ class Window(FramedWindow):
             self.header.output.setText(f"MP4   ·   {job.video_bps / 1000:,.0f} kbps video")
             self.header.outputinfo.set_details(job.size, job.fps, timecode(job.duration),
                                                f"≈ {display_size(job.target_mb)}")
-            self.message("Ready")
+            self.message("")
             self.export_button.setEnabled(True)
             return job
         except ValueError as exc:
@@ -285,6 +303,7 @@ class Window(FramedWindow):
         self.header.divider.setVisible(bool(self.path or task))
         self.cancel.setVisible(bool(task))
         self.bar.setVisible(bool(task))
+        self.dismiss.setVisible(not task)
         if task:
             self.drop_overlay.hide()
             self.timer.stop()
@@ -428,6 +447,7 @@ class Window(FramedWindow):
         for action, shortcut in self.shortcuts.items():
             shortcut.setKeys(bindings.keys[action])
         bindings.update_buttons(self)
+        self.editor.fit_trim_controls()
 
     def device_changed(self):
         self.settings.set_device(self.devices.current)

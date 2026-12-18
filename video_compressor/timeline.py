@@ -50,6 +50,7 @@ class AudioRow(QCheckBox):
 
 class Timeline(QWidget):
     seek = Signal(int, bool)  # frame, final
+    scrub_finished = Signal()
     changed = Signal()
     audio_changed = Signal()
     track_top = 34
@@ -342,6 +343,14 @@ class Timeline(QWidget):
             return "track", None
         return "ruler", None
 
+    @property
+    def scrubbing(self):
+        return self.drag in ("track", "ruler")
+
+    def scrub(self, x):
+        self.scrub_x = x
+        self.seek.emit(self.at(x), False)
+
     def mousePressEvent(self, event):
         if not self.source or event.button() not in (Qt.LeftButton, Qt.MiddleButton):
             return
@@ -359,9 +368,9 @@ class Timeline(QWidget):
             self.cuts.selected = i
             self.changed.emit()
             self.update()
-        if kind in ("track", "ruler"):
-            self.seek.emit(self.at(x), False)
         self.drag = kind
+        if self.scrubbing:
+            self.scrub(x)
         self.start_x, self.start_offset = x, self.offset
         self.start_pps, self.start_nav = self.pps, self.nav()
         self.moved = False
@@ -400,8 +409,8 @@ class Timeline(QWidget):
                 self.pan(self.offset - 12)
             if x > self.width() - 16:
                 self.pan(self.offset + 12)
-            if self.drag in ("track", "ruler"):
-                self.seek.emit(self.at(x), False)
+            if self.scrubbing:
+                self.scrub(x)
                 return
             delta = dx + self.offset - self.start_offset
             if not self.moved and abs(delta) < 3:
@@ -417,8 +426,13 @@ class Timeline(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event):
-        if self.drag in ("track", "ruler") or (self.drag == "segment" and not self.moved):
-            self.seek.emit(self.at(event.position().x()), True)
+        x = event.position().x()
+        if self.scrubbing and x == self.scrub_x:
+            # A shortcut may have stepped, zoomed or started playback since
+            # the last mouse move. Only flush an outstanding preview seek.
+            self.scrub_finished.emit()
+        elif self.scrubbing or (self.drag == "segment" and not self.moved):
+            self.seek.emit(self.at(x), True)
         self.drag = None
 
     def mouseDoubleClickEvent(self, event):

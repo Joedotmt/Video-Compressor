@@ -105,9 +105,9 @@ def apply_theme(app: QApplication):
         QLabel#muted {color:#afafaf;}
         QLabel#title {font-size:18px; font-weight:600; color:#f2f2f2;}
         QLabel#heading {font-weight:600; color:#f2f2f2;}
-        QStackedWidget {background:#1b1b1b;}
+        QStackedWidget {background:#1b1b1b; border-bottom-left-radius:9px; border-bottom-right-radius:9px;}
         QFrame#header {border-bottom:1px solid #111;}
-        QFrame#footer {border-top:1px solid #111;}
+        QFrame#notification {background:#292929; border-bottom:1px solid #111;}
         QFrame#divider {background:#444;}
         QToolButton#advanced {color:#f2f2f2; font-weight:600; border:1px solid transparent;
                               border-radius:3px; padding:3px; text-align:left;}
@@ -127,8 +127,13 @@ def apply_theme(app: QApplication):
         QLineEdit, QComboBox {background:#2c2c2c; padding:2px 6px;}
         QLineEdit:hover, QComboBox:hover {border-color:#6d6d6d;}
         QPushButton:focus, QLineEdit:focus, QComboBox:focus {border-color:#5681ff;}
-        QPushButton#sidebarToggle {border-color:#444;}
-        QPushButton#sidebarToggle:hover, QPushButton#sidebarToggle:focus {border-color:#747474;}
+        QToolButton#sidebarToggle {background:#252525; border:none; border-left:1px solid #111; padding:0;}
+        QToolButton#sidebarToggle:hover, QToolButton#sidebarToggle:focus {background:#404040;}
+        QToolButton#sidebarToggle:pressed {background:#333;}
+        QPushButton#appMenu {padding:2px 6px;}
+        QPushButton#appMenu::menu-indicator {image:none; width:0;}
+        QFrame#trimBar {border-top:1px solid #111;}
+        QFrame#trimBar QPushButton {padding:2px 6px;}
         ComboBox {background:#323232; padding:2px 6px 2px 8px; border-radius:4px;}
         ComboBox::drop-down {width:24px; border:none;}
         ComboBox::down-arrow {image:none;}
@@ -141,8 +146,8 @@ def apply_theme(app: QApplication):
         QPushButton:disabled, QLineEdit:disabled, QComboBox:disabled {background:#222; color:#828282;}
         QProgressBar {background:#111; border:1px solid #111; border-radius:3px; text-align:center;}
         QProgressBar::chunk {background:#5681ff;}
-        QMenu {background:#2c2c2c; border:1px solid #111;}
-        QMenu::item {padding:5px 25px 5px 15px;}
-        QMenu::item:selected {background:#5681ff;}
+        QMenu {background:#292929; border:1px solid #525252; padding:3px;}
+        QMenu::item {padding:6px 24px 6px 10px; border-radius:3px;}
+        QMenu::item:selected {background:#3e517c; color:#fff;}
         QToolTip {color:#f2f2f2; background:#2c2c2c; border:1px solid #555;}
     """)

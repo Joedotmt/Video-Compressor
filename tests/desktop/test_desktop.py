@@ -115,6 +115,9 @@ class HeaderTests(QtTests):
         self.assertFalse(window.export_button.isVisible())
         self.assertFalse(window.header.divider.isVisible())
         self.assertTrue(window.open_button.isVisible())
+        self.assertTrue(window.menu_button.isVisible())
+        self.assertFalse(window.notification.isVisible())
+        self.assertEqual(window.status.text(), "")
         zone = window.drop_zone
         self.assertFalse(zone.findChildren(QPushButton))
         self.assertGreater(zone.height(), 200)
@@ -124,7 +127,13 @@ class HeaderTests(QtTests):
                 QTest.mouseClick(zone, Qt.LeftButton, pos=point)
             self.assertEqual(choose.call_count, 3)
         window.busy("Reading video")
+        self.assertTrue(window.notification.isVisible())
+        self.assertTrue(window.bar.isVisible())
         window.finished(None, "Unreadable file")
+        self.assertEqual(window.status.text(), "Unreadable file")
+        self.assertFalse(window.bar.isVisible())
+        window.dismiss.click()
+        self.assertFalse(window.notification.isVisible())
         self.assertFalse(window.sidebar_toggle.isVisible())
         self.assertFalse(window.export_button.isVisible())
 
@@ -165,8 +174,9 @@ class HeaderTests(QtTests):
         self.assertEqual(header.filename.text(), "")
         self.assertNotIn("Video Compressor", window.windowTitle())
         self.assertEqual(header.y(), 0)
-        for widget in [window.sidebar_toggle, window.open_button, window.export_button]:
+        for widget in [window.menu_button, window.open_button, window.export_button]:
             self.assertTrue(header.isAncestorOf(widget))
+        self.assertFalse(header.isAncestorOf(window.sidebar_toggle))
         handle = window.windowHandle()
         with patch.object(handle, "startSystemMove") as move:
             QTest.mousePress(header.filename, Qt.LeftButton, pos=QPoint(5, 6))
@@ -206,6 +216,8 @@ class HeaderTests(QtTests):
             return frame.pixelColor(round(x * scale), round(y * scale)).alpha()
 
         self.assertLess(alpha(rect.left(), rect.top()), 255)
+        self.assertLess(alpha(rect.left(), rect.bottom()), 255)
+        self.assertLess(alpha(rect.right(), rect.bottom()), 255)
         self.assertEqual(alpha(rect.left() - 1, y), 255)
         self.assertTrue(0 < alpha(x, rect.bottom() + 5) < alpha(x, rect.bottom() + 2) < 255)
         QTest.mouseDClick(header.filename, Qt.LeftButton)
@@ -384,6 +396,17 @@ class DesktopTests(QtTests):
         self.assertTrue(e.canvas.isVisible() and s.target.isVisible())
         self.assertTrue(e.isAncestorOf(s))
         self.assertEqual(e.timeline.width(), e.width())
+        self.assertTrue(e.isAncestorOf(w.sidebar_toggle))
+        self.assertLessEqual(w.sidebar_toggle.width(), 20)
+        self.assertEqual(w.sidebar_toggle.x(), e.canvas.geometry().right() + 1)
+        self.assertEqual(w.sidebar_toggle.height(), w.sidebar.height())
+        self.assertEqual(w.sidebar_toggle.geometry().right() + 1, w.sidebar.x())
+        self.assertFalse(w.notification.isVisible())
+        self.assertEqual(w.status.text(), "")
+        self.assertEqual(e.trim_bar.geometry().bottom(), e.height() - 1)
+        self.assertEqual(w.pages.geometry().bottom(), w.centralWidget().height() - 1)
+        for control in (e.mark_in, e.mark_out, e.mode, e.kept_only, e.inspector):
+            self.assertTrue(e.trim_bar.isAncestorOf(control))
         self.assertEqual(set(s.findChildren(QLineEdit)), {s.fps, s.target, s.speed, s.audio_kbps})
         self.assertFalse(any("Numeric fields accept" in label.text() or "Crop 160" in label.text()
                              for label in w.findChildren(QLabel)))
@@ -400,15 +423,42 @@ class DesktopTests(QtTests):
         e.mark(True)
         before = w.validate()
         canvas_width = e.canvas.width()
+        arrow = w.sidebar_toggle.icon().cacheKey()
         w.sidebar_toggle.click()
         self.app.processEvents()
         self.assertFalse(s.isVisible())
+        self.assertTrue(w.sidebar_toggle.isVisible())
+        self.assertEqual(w.sidebar_toggle.geometry().right(), e.width() - 1)
+        self.assertNotEqual(arrow, w.sidebar_toggle.icon().cacheKey())
         self.assertGreater(e.canvas.width(), canvas_width)
         self.assertEqual(w.validate(), before)
         w.sidebar_toggle.click()
         self.app.processEvents()
         self.assertTrue(s.isVisible())
         self.assertEqual(w.validate(), before)
+
+    def test_application_menu_and_mute_icon(self):
+        w, e = self.w, self.e
+        actions = w.menu_button.menu().actions()
+        self.assertEqual([a.text() for a in actions], ["Processing Details", "Settings"])
+        actions[0].trigger()
+        self.assertTrue(w.log_dialog.isVisible())
+        w.log_dialog.close()
+        w.devices.finished.emit([], "")
+        with patch.object(Preferences, "exec", return_value=0) as opened:
+            actions[1].trigger()
+            opened.assert_called_once()
+        e.volume.setValue(42)
+        icon = e.mute.icon().cacheKey()
+        self.assertTrue(icon)
+        self.assertEqual(e.mute.text(), "")
+        e.mute.click()
+        self.assertEqual(e.volume.value(), 0)
+        self.assertNotEqual(e.mute.icon().cacheKey(), icon)
+        self.assertEqual(e.mute.accessibleName(), "Unmute preview")
+        e.mute.click()
+        self.assertEqual(e.volume.value(), 42)
+        self.assertEqual(e.mute.icon().cacheKey(), icon)
 
     def test_small_window_keeps_controls_accessible(self):
         w, e, s = self.w, self.e, self.w.settings
@@ -428,6 +478,18 @@ class DesktopTests(QtTests):
         self.assertTrue(e.canvas.rect().contains(e.scale_strip.geometry()))
         self.assertTrue(e.scale_result.isVisible())
         self.assertEqual(e.timeline.width(), e.width())
+        e.seek(15)
+        e.mark(True)
+        self.app.processEvents()
+        self.assertLessEqual(e.trim_bar.minimumSizeHint().width(), e.trim_bar.width())
+        self.assertTrue(e.inspector.isVisible())
+        self.assertFalse(e.boundaries[0].geometry().intersects(e.boundaries[1].geometry()))
+        self.assertEqual(e.mode.currentText(), "Keep")
+        e.mode.setCurrentIndex(1)
+        w.resize(1200, 750)
+        self.app.processEvents()
+        self.assertEqual(e.mode.currentText(), "Remove marked")
+        self.assertTrue(e.cuts.remove)
 
     def test_compression_background_commits_and_advanced_disclosure(self):
         s = self.w.settings
@@ -559,6 +621,53 @@ class DesktopTests(QtTests):
         QTest.keyClick(t, Qt.Key_K)
         QTest.mouseRelease(t, Qt.LeftButton, pos=center)
         self.assertEqual(e.cuts.kept(), [(25, 60)])
+
+    def test_shortcuts_during_playhead_drag(self):
+        e, t = self.e, self.e.timeline
+        for y in (12, 50, t.audio_top + 8):
+            with self.subTest(y=y):
+                e.reset_trim()
+                e.seek(25)
+                e.mark(True)
+                e.seek(75)
+                e.mark(False)
+                QTest.mousePress(t, Qt.LeftButton, pos=QPoint(round(t.x(5)), y))
+                point = QPoint(round(t.x(40)), y)
+                QTest.mouseMove(t, point)
+                self.assertTrue(t.scrubbing)
+                self.assertEqual(e.cuts.selected, 0)
+                QTest.keyClick(t, Qt.Key_S)
+                self.assertEqual(e.cuts.ranges, [Segment(25, 40), Segment(40, 75)])
+                QTest.keyClick(t, Qt.Key_Delete)
+                self.assertEqual(e.cuts.ranges, [Segment(25, 40)])
+                QTest.keyClick(t, Qt.Key_Comma)
+                self.assertEqual(t.playhead, 39)
+                QTest.keyClick(t, Qt.Key_Right)
+                self.assertEqual(t.playhead, 64)
+                QTest.keyClick(t, Qt.Key_Equal)
+                self.assertEqual(t.zoom, 2)
+                QTest.keyClick(t, Qt.Key_Backslash)
+                self.assertEqual(t.zoom, 1)
+                QTest.keyClick(t, Qt.Key_R)
+                self.assertEqual(e.canvas.tool, "Scale")
+                QTest.keyClick(e.canvas, Qt.Key_Escape)
+                self.assertFalse(e.canvas.selected)
+                QTest.mouseRelease(t, Qt.LeftButton, pos=point)
+                self.assertIsNone(t.drag)
+                self.assertEqual(t.playhead, 64)
+
+        # A remapped command should also work, and releasing the pointer
+        # should not undo playback started with Space during the drag.
+        self.w.apply_bindings(Bindings("delete = K"))
+        t.select_audio(())
+        point = QPoint(round(t.x(30)), 12)
+        QTest.mousePress(t, Qt.LeftButton, pos=point)
+        QTest.keyClick(t, Qt.Key_K)
+        self.assertFalse(e.cuts.ranges)
+        QTest.keyClick(t, Qt.Key_Space)
+        QTest.mouseRelease(t, Qt.LeftButton, pos=point)
+        self.wait(lambda: t.playhead > 30)
+        e.player.pause()
 
     def test_custom_pan_and_direction_shortcuts(self):
         w, e = self.w, self.e

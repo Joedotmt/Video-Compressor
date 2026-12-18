@@ -1,8 +1,8 @@
 """Trim and crop workspace, transport and keyboard commands."""
 from PySide6.QtCore import QEvent, QTimer, QUrl, Qt, Signal
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
-                               QHBoxLayout, QLabel, QLineEdit, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .encoder import expression, number
 from .model import Crop, Cuts, Geometry, clamp, parse_time, timecode
@@ -10,7 +10,7 @@ from .playback import PreviewAudio
 from .preview import Canvas
 from .shortcuts import Bindings
 from .timeline import Timeline
-from .widgets import ComboBox, button, field, flexible_label, row, transport_icon
+from .widgets import ComboBox, button, field, row, transport_icon
 
 
 class Editor(QWidget):
@@ -33,6 +33,7 @@ class Editor(QWidget):
         self.seek_timer = QTimer(self, singleShot=True, interval=45)
         self.seek_timer.timeout.connect(self.send_seek)
         self.timeline.seek.connect(self.seek)
+        self.timeline.scrub_finished.connect(self.finish_scrub)
         self.timeline.changed.connect(self.update_cuts)
         self.timeline.audio_changed.connect(self.select_audio)
         self.canvas.edited.connect(self.sync_size)
@@ -100,7 +101,7 @@ class Editor(QWidget):
         self.scale_strip = row("W", self.scale_fields[0], "H", self.scale_fields[1], self.scale_result,
                                self.lock, button("Reset", self.reset_scale), name="strip", margin=4)
         for widget in self.crop_fields + self.scale_fields:
-            widget.setMinimumWidth(46)
+            widget.setMinimumWidth(45)
         for strip in [self.crop_strip, self.scale_strip]:
             strip.setParent(self.canvas)
             strip.hide()
@@ -138,8 +139,13 @@ class Editor(QWidget):
         self.volume.setFixedWidth(100)
         self.volume.setAccessibleName("Preview volume")
         self.volume.valueChanged.connect(self.set_volume)
-        self.mute = button("Mute", self.toggle_mute, "Mute preview only")
+        speaker = "M2 9h4l5-4v14l-5-4H2z"
+        self.sound_icon = transport_icon(speaker + " M14 8a5 5 0 0 1 0 8v-2.5a3 3 0 0 0 0-3z"
+                                        " M16 4a9 9 0 0 1 0 16v-2.3a7 7 0 0 0 0-11.4z")
+        self.muted_icon = transport_icon(speaker + " M14 9l1.4-1.4 3 3 3-3L23 9l-3.1 3 3.1 3-1.6 1.4-3-3-3 3L14 15l3-3z")
+        self.mute = button("", self.toggle_mute)
         self.previous_volume = 100
+        self.set_volume(self.volume.value())
         self.proxy = button("Create preview", lambda: self.make_preview.emit(),
                             "Create a temporary, easier to seek copy. Export always uses the source.")
         return row(self.position, self.duration, None, back, self.play_button, forward, None,
@@ -147,28 +153,63 @@ class Editor(QWidget):
 
     def build_trim(self, layout):
         self.label = QLabel()
+        self.label.hide()
         self.boundaries = [field(f"Selected segment {k}", 115) for k in ("In", "Out")]
         for i, widget in enumerate(self.boundaries):
             widget.setMinimumWidth(92)
             widget.editingFinished.connect(lambda index=i: self.boundary_input(index))
-        self.length = QLabel()
+        self.length = QLabel(objectName="muted")
+        self.length.hide()
+        self.length.setToolTip("Selected segment duration")
+        delete = button("", self.delete, binding="delete")
+        delete.setAccessibleName("Delete selected segment")
+        delete.setIcon(transport_icon("M5 7h14l-1 14H6z M3 4h6V2h6v2h6v2H3z M9 10v8h2v-8z M13 10v8h2v-8z"))
         self.inspector = row(self.label, "In", self.boundaries[0], "Out", self.boundaries[1], self.length,
-                             button("Delete", self.delete, binding="delete"), name="inspector", margin=0)
-        layout.addWidget(row(button("Set In", lambda: self.mark(True), binding="mark_in"),
-                             button("Set Out", lambda: self.mark(False), binding="mark_out"),
-                             button("Split", self.split, binding="split"),
-                             button("Reset", self.reset_trim, "Clear trim points"), None, self.inspector))
+                             delete, name="inspector", margin=0, spacing=4)
         self.mode = ComboBox()
+        self.mode.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.mode.addItems(["Keep", "Remove"])
+        self.mode.setAccessibleName("Marked segments")
+        self.mode.setToolTip("Choose whether the export keeps or removes the marked segments.")
         self.mode.currentIndexChanged.connect(self.mode_changed)
-        self.kept_only = QCheckBox("Preview kept segments only")
-        self.summary = flexible_label()
-        self.summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.summary.setObjectName("muted")
-        layout.addWidget(row("Marked segments", self.mode, self.kept_only, self.summary,
-                             button("−", lambda: self.zoom_timeline(.5), binding="zoom_out"),
-                             button("+", lambda: self.zoom_timeline(2), binding="zoom_in"),
-                             button("Fit", lambda: self.timeline.zoom_to(1), binding="fit_timeline")))
+        self.kept_only = QCheckBox("Skip cuts")
+        self.kept_only.setToolTip("Play only the parts that will appear in the export.")
+        divider = QFrame(objectName="divider")
+        divider.setFixedSize(1, 20)
+        self.mark_in = button("Set In", lambda: self.mark(True), binding="mark_in")
+        self.mark_out = button("Set Out", lambda: self.mark(False), binding="mark_out")
+        self.trim_bar = row(self.mark_in, self.mark_out,
+                            button("Split", self.split, binding="split"),
+                            button("Reset", self.reset_trim, "Clear trim points"),
+                            divider, self.mode, self.kept_only, None, self.inspector, None,
+                            button("−", lambda: self.zoom_timeline(.5), binding="zoom_out"),
+                            button("+", lambda: self.zoom_timeline(2), binding="zoom_in"),
+                            button("Fit", lambda: self.timeline.zoom_to(1), binding="fit_timeline"),
+                            name="trimBar", spacing=3)
+        self.trim_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        layout.addWidget(self.trim_bar)
+        # Measure the compact layout with both time fields present. This also
+        # protects them from overlapping when the sidebar is collapsed.
+        self.trim_bar.setMinimumWidth(self.trim_bar.minimumSizeHint().width())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_trim_controls()
+
+    def fit_trim_controls(self):
+        # Reserve room for the selected segment even when the head is in a gap.
+        # Otherwise controls jump back and forth during playback.
+        hints = [self.bindings.label(key).replace("  /  ", "/") for key in ("mark_in", "mark_out")]
+        room = self.width() - self.trim_bar.minimumWidth()
+        room -= sum(self.fontMetrics().horizontalAdvance(hint) for hint in hints)
+        compact = room < 110
+        for btn, title, hint in zip((self.mark_in, self.mark_out), ("Set In", "Set Out"), hints):
+            btn.setText(title if compact or not hint else f"{title} ({hint})")
+        for i, action in enumerate(("Keep", "Remove")):
+            self.mode.setItemText(i, action if compact else f"{action} marked")
+        self.trim_bar.layout().setSpacing(3 if compact else 5)
+        self.label.setVisible(room >= 200)
+        self.length.setVisible(room >= 290)
 
     def load(self, path, source):
         self.source = source
@@ -218,7 +259,10 @@ class Editor(QWidget):
         if value:
             self.previous_volume = value
         self.audio.set_volume(value / 100)
-        self.mute.setText("Mute" if value else "Unmute")
+        tip = "Mute preview" if value else "Unmute preview"
+        self.mute.setIcon(self.sound_icon if value else self.muted_icon)
+        self.mute.setToolTip(tip)
+        self.mute.setAccessibleName(tip)
         self.volume.setToolTip(f"Preview volume {value}%")
 
     def toggle_mute(self):
@@ -257,6 +301,10 @@ class Editor(QWidget):
             self.send_seek()
         elif not self.seek_timer.isActive():
             self.seek_timer.start()
+
+    def finish_scrub(self):
+        if self.seek_timer.isActive():
+            self.send_seek()
 
     def step(self, delta):
         self.seek(self.timeline.playhead + delta)
@@ -415,15 +463,11 @@ class Editor(QWidget):
 
     def update_cuts(self):
         self.update_inspector()
-        seconds = self.source.seconds
         try:
             self.kept = self.cuts.kept()
-            length = sum(seconds(b) - seconds(a) for a, b in self.kept)
-            self.summary.setText(f"{timecode(length)} kept  ·  {len(self.kept)} output segment"
-                                 + ("s" if len(self.kept) > 1 else "") if self.cuts.ranges else "Full video")
-        except ValueError as exc:
+        except ValueError:
+            # Export validation reports an empty selection.
             self.kept = []
-            self.summary.setText(str(exc))
         self.timeline.update()
         self.changed.emit()
 
@@ -455,10 +499,12 @@ class Editor(QWidget):
         self.timeline.zoom_to(self.timeline.zoom * factor)
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.WindowDeactivate:
+        if event.type() == QEvent.WindowDeactivate and obj is self.window():
             self.canvas.space = False
+            self.timeline.drag = None
         if (event.type() not in (QEvent.KeyPress, QEvent.KeyRelease) or not self.source
-                or not self.isVisible() or not self.isEnabled() or QApplication.activeWindow() != self.window()):
+                or not self.isVisible() or not self.isEnabled() or QApplication.activeWindow() != self.window()
+                or QApplication.activePopupWidget()):
             return False
         # A modifier can be released before the key that started a pan.
         if event.type() == QEvent.KeyRelease:
@@ -482,11 +528,10 @@ class Editor(QWidget):
             return True
         if not action or self.canvas.drag:
             return False
-        if self.timeline.drag and not (self.timeline.drag in ("track", "ruler")
-                                       and action in ("mark_in", "mark_out")):
+        if self.timeline.drag and not self.timeline.scrubbing:
             return False
         if action in ("select", "deselect"):
-            if focus != self.canvas:
+            if focus != self.canvas and not self.timeline.scrubbing:
                 return False
             self.canvas.select(action == "select")
             return True

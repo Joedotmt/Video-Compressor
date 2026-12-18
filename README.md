@@ -25,8 +25,8 @@ The app uses the FFmpeg binary supplied by `imageio-ffmpeg` on supported platfor
 
 ## Editing and saving
 
-1. Drop a local video anywhere in the window, click the dotted area or press **Ctrl+O**. The preview, timeline and compression sidebar appear together. The sidebar button beside **Export** gives the preview more room when you need it.
-2. Press **I** or **Q** to set In and **O** or **W** to set Out, including while dragging the playhead. A leading Out starts at zero and a final In continues to the end. Repeating the same kind of mark moves that boundary. An opposite mark separates ranges. **S** splits at the playhead. The selection follows the playhead during playback and seeking. Drag a segment to move it or type exact In and Out times. **Keep** exports the marked ranges and **Remove** exports their complement.
+1. Drop a local video anywhere in the window, click the dotted area or press **Ctrl+O**. The preview, timeline and compression sidebar appear together. Click the narrow arrow along the right edge of the preview to hide or show the sidebar.
+2. Press **I** or **Q** to set In and **O** or **W** to set Out. A leading Out starts at zero and a final In continues to the end. Repeating the same kind of mark moves that boundary. An opposite mark separates ranges. **S** splits at the playhead. The selection follows the playhead during playback and seeking. Shortcuts including **Delete** work while dragging the playhead. Drag a segment to move it or type exact In and Out times. **Keep marked** exports the marked ranges and **Remove marked** exports their complement. Check **Skip cuts** to preview only the parts that will be exported.
 3. **V** crops, **R** scales, **H** pans and **Z** fits the preview. Hold Shift to scale proportionally. Scale previews expressions like `1920/2` as you type. Viewing zoom is independent of the output dimensions. Times accept seconds or `HH:MM:SS.mmm`. Frame snapping uses the source's nominal frame rate, so frame stepping is approximate on variable-frame-rate footage.
 4. Choose **Export…** or press **Ctrl+E** and select an MP4 destination. Encoding starts after the save dialog. It uses a temporary file in that folder and replaces the destination only on success. The source cannot be the destination. Target sizes are approximate.
 
@@ -44,7 +44,7 @@ Enter a size in MB to keep a fixed target as you resize. Select **Auto** to foll
 
 ## Settings
 
-Open **Settings** from the bottom bar or press **F1** or **Ctrl+,**.
+Open the **☰** menu in the top-right corner for **Processing Details** and **Settings**. You can also open Settings with **F1** or **Ctrl+,**.
 
 **Render device** defaults to CPU. The app tests each GPU in the background with the configured FFmpeg executable. Select a device to see which codecs worked, then click **Save** to remember it. Use **Rescan** after changing drivers or connecting a GPU. If a saved GPU is unavailable or cannot encode the selected codec, choose another device or codec before exporting.
 
