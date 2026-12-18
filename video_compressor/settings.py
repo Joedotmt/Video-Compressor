@@ -9,7 +9,7 @@ from .widgets import ComboBox, button, field, row
 
 def display_size(mb):
     if mb < 1:
-        return f"{mb * 1024:,.1f} KB"
+        return f"{mb * 1000:,.1f} KB"
     return f"{mb:,.2f} MB"
 
 
@@ -28,7 +28,7 @@ class Settings(QWidget):
         self.auto_target.setToolTip("Estimate size from output dimensions, frame rate, duration and audio. "
                                     "Type a size to keep it fixed.")
         self.auto_target.toggled.connect(lambda: self.changed.emit())
-        self.target.setToolTip("Enter a fixed size in MB or enable Auto to follow your edits.")
+        self.target.setToolTip("Target size in decimal MB (1 MB = 1,000,000 bytes). Actual size may vary.")
         self.target.textChanged.connect(lambda: self.auto_target.setChecked(False))
         self.fps = field("Frame rate", 100)
         self.speed = field("Playback speed", 100)

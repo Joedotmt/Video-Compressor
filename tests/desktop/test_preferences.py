@@ -1,5 +1,6 @@
 """Portable checks for the text format and hardware encoder selection."""
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -67,6 +68,16 @@ class GPUCommands(unittest.TestCase):
             self.assertIn(flag, cpu)
         self.assertIn("libx265", cpu)
         self.assertNotIn("hwupload", " ".join(cpu))
+
+    def test_short_clip_buffer_only_for_tested_encoders(self):
+        gpu = Device("slot2", "Test GPU", "vaapi", "/dev/dri/renderD129", ("libx264", "libx265"))
+        job = replace(self.job, codec="libx264", duration=1, ranges=[(0, 1)], video_bps=2_000_000)
+        args = command(job, "sample.mp4", gpu)
+        self.assertEqual(args[args.index("-maxrate:v") + 1], "2100000")
+        self.assertEqual(args[args.index("-bufsize:v") + 1], "500000")
+        self.assertNotIn("-bufsize:v", command(replace(job, codec="libx265"), "sample.mp4", gpu))
+        self.assertNotIn("-bufsize:v", command(replace(job, duration=15), "sample.mp4", gpu))
+        self.assertNotIn("-bufsize:v", command(replace(job, video_bps=8000), "sample.mp4"))
 
     def test_probe_only_accepts_working_encoders_and_targets_cuda_uuid(self):
         card = Device("GPU-123", "Test GPU", "nvenc", "GPU-123")

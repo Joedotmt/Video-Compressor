@@ -2,7 +2,7 @@ import unittest
 from itertools import product
 
 from video_compressor.model import AudioTrack, Crop, Cuts, Geometry, Source, Segment, parse_time, timecode
-from video_compressor.encoder import command, expression, metadata, plan, tempo
+from video_compressor.encoder import command, expression, metadata, mp4_overhead, plan, tempo
 
 
 class MarkTests(unittest.TestCase):
@@ -118,7 +118,8 @@ class GeometryTests(unittest.TestCase):
         video = dict(codec_type="video", width=1920, height=1080, avg_frame_rate="0/0",
                      r_frame_rate="30000/1001", side_data_list=[dict(rotation=-90)])
         data = {"format": {"duration": "2"}, "streams": [video, {"codec_type": "audio"}]}
-        s = metadata(data, 1048576)
+        s = metadata(data, 1_048_576)
+        self.assertEqual(s.size_mb, 1.048576)
         self.assertEqual((s.width, s.height, s.audio_tracks[0].kbps, s.fps), (1080, 1920, 128, 30000 / 1001))
 
     def test_budget_and_native_threads(self):
@@ -128,7 +129,8 @@ class GeometryTests(unittest.TestCase):
         job = plan(self.geometry, c, target="10", fps="30000/1001", speed="2",
                    codec="libx264", preset="fast", tune="", audio_kbps="128")
         self.assertAlmostEqual(job.duration, 1.001)
-        self.assertEqual(job.video_bps, int((10 * 8388608 / job.duration - 128000) * .97))
+        overhead = mp4_overhead(job.duration, job.fps, job.audio_tracks)
+        self.assertEqual(job.video_bps, int((10_000_000 - overhead) * 8 / job.duration - 128000))
         args = command(job, "sample.mp4")
         self.assertIn("-ss", args)
         self.assertNotIn("-threads", args)
@@ -144,7 +146,7 @@ class GeometryTests(unittest.TestCase):
             dict(codec_type="audio", tags={"language": "eng", "BPS": "64000"}),
             dict(codec_type="audio", tags={"title": "Microphone"}),
         ]}
-        source = metadata(data, 10 * 1048576)
+        source = metadata(data, 10_000_000)
         self.assertEqual(source.audio_tracks, (AudioTrack(0, 192), AudioTrack(1, 64, language="eng"),
                                                AudioTrack(2, 128, "Microphone")))
 
@@ -155,8 +157,60 @@ class GeometryTests(unittest.TestCase):
         auto = estimate(None)
         self.assertEqual([track.index for track in auto.audio_tracks], [0, 2])
         self.assertEqual(auto.audio_bps, 192000)
-        self.assertEqual(auto.video_bps, int((8388608 - 384000) * .97))
-        self.assertEqual(estimate("10").video_bps, int((8388608 - 192000) * .97))
+        overhead = mp4_overhead(10, 30, source.audio_tracks)
+        self.assertEqual(auto.video_bps, int((10_000_000 - overhead) * 8 / 10 - 384000))
+        manual = estimate("10")
+        self.assertLess(manual.video_bps, 8_000_000 - 192_000)
+        self.assertGreater(manual.video_bps, 8_000_000 - 192_000 - 25_000)
+        self.assertGreater(manual.video_bps, auto.video_bps)
+        self.assertAlmostEqual(estimate(str(auto.target_mb)).video_bps, auto.video_bps, delta=1)
+
+    def test_auto_prefers_measured_video_rate_over_total_file_size(self):
+        data = {"format": {"duration": "15"}, "streams": [
+            dict(codec_type="video", width=1280, height=720, avg_frame_rate="30/1",
+                 bit_rate="4000000", tags={"BPS": "1000000"}),
+            dict(codec_type="audio", sample_rate="44100"),
+            dict(codec_type="attachment"),
+        ]}
+        source = metadata(data, 15_000_000)
+        self.assertEqual(source.audio_tracks[0].sample_rate, 44100)
+        job = plan(Geometry(source), Cuts(source.frames), target=None, fps="30", speed="1",
+                   codec="libx264", preset="medium", tune="", audio_kbps="128")
+        self.assertEqual(job.video_bps, 4_000_000)
+        self.assertAlmostEqual(job.target_mb, 7.757, delta=.005)
+        data["streams"][0]["bit_rate"] = "N/A"
+        self.assertEqual(metadata(data, 15_000_000).video_bps, 1_000_000)
+
+    def test_mp4_overhead_tracks_packets_and_short_clip_budget(self):
+        tracks = tuple(AudioTrack(i, 128) for i in range(3))
+        # Observed header and index sizes from 15 s, 30 fps FFmpeg exports.
+        for n, observed in [(0, 5806), (1, 17383), (3, 26113)]:
+            self.assertAlmostEqual(mp4_overhead(15, 30, tracks[:n]), observed, delta=1200)
+        self.assertGreater(mp4_overhead(10, 60, tracks), mp4_overhead(10, 30, tracks))
+        self.assertGreater(mp4_overhead(10, 30, tracks[:1]),
+                           mp4_overhead(10, 30, (AudioTrack(0, 128, sample_rate=32000),)))
+        source = Source(1280, 720, 30, 1, .6, tracks, "h264")
+
+        def fixed(target):
+            return plan(Geometry(source), Cuts(source.frames), target=target, fps="30", speed="1",
+                        codec="libx264", preset="medium", tune="", audio_kbps="128", audio_indices=(0, 1, 2))
+
+        with self.assertRaisesRegex(ValueError, "Target too small"):
+            fixed(".049")  # 48 KB of audio leaves too little room for MP4 headers.
+        job = fixed(".25")
+        self.assertAlmostEqual((job.video_bps + job.audio_bps) / 8, 246_000, delta=500)
+        args = command(job, "sample.mp4")
+        self.assertIn("-bufsize:v", args)
+        self.assertNotIn("-fs", args)
+        self.assertNotIn("-pass", args)
+
+    def test_fractional_frame_audio_duration_is_independent(self):
+        source = Source(1280, 720, 30, 1.05, 2, (AudioTrack(0, 128),), "h264", 4_000_000)
+        job = plan(Geometry(source), Cuts(source.frames), target=None, fps="10", speed="1",
+                   codec="libx264", preset="medium", tune="", audio_kbps="128")
+        # 10.5 frames round to 11, but the audio is still 1.05 seconds.
+        headers = mp4_overhead(1.05, 10, job.audio_tracks)
+        self.assertAlmostEqual(job.target_mb * 8_000_000, job.video_bps * 1.1 + 128000 * 1.05 + headers * 8)
 
     def test_auto_size_tracks_output_pixels_frames_and_duration(self):
         cuts = Cuts(self.source.frames)
@@ -166,7 +220,7 @@ class GeometryTests(unittest.TestCase):
                         codec="libx264", preset="fast", tune="", audio_kbps=audio)
 
         original = estimate()
-        self.assertAlmostEqual(original.target_mb, self.source.size_mb, places=5)
+        self.assertAlmostEqual(original.target_mb, self.source.size_mb, delta=.01)
         self.geometry.resize(960, 540)
         half = estimate()
         self.assertAlmostEqual(half.video_bps, original.video_bps / 4, delta=1)
@@ -174,13 +228,14 @@ class GeometryTests(unittest.TestCase):
         self.assertLess(half.target_mb, original.target_mb)
         silent = estimate(audio=None)
         self.assertEqual(silent.video_bps, half.video_bps)
-        self.assertAlmostEqual(half.target_mb - silent.target_mb, half.audio_bps * half.duration / 8388608)
+        extra = mp4_overhead(half.duration, half.fps, half.audio_tracks) - mp4_overhead(half.duration, half.fps, ())
+        self.assertAlmostEqual(half.target_mb - silent.target_mb, (half.audio_bps * half.duration / 8 + extra) / 1e6)
         self.geometry.resize(1920, 1080)
         self.geometry.crop = Crop(100, 100, 960, 540)
         self.assertEqual(estimate().video_bps, half.video_bps)
         self.assertAlmostEqual(estimate(fps="15000/1001").video_bps, half.video_bps / 2, delta=1)
-        self.assertAlmostEqual(estimate(speed="2").target_mb, half.target_mb / 2)
+        self.assertAlmostEqual(estimate(speed="2").target_mb, half.target_mb / 2, delta=.005)
         cuts.mark(120, False)
         trimmed = estimate()
         self.assertEqual(trimmed.video_bps, half.video_bps)
-        self.assertAlmostEqual(trimmed.target_mb, half.target_mb * trimmed.duration / half.duration)
+        self.assertAlmostEqual(trimmed.target_mb, half.target_mb * trimmed.duration / half.duration, delta=.005)

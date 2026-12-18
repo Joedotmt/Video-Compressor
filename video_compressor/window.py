@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabe
 
 from .devices import CODECS, RenderDevices
 from .editor import Editor
-from .encoder import command, preview_command
+from .encoder import BYTES_PER_MB, command, preview_command
 from .header import FramedWindow, HeaderBar
 from .model import timecode
 from .preferences import Preferences
@@ -402,7 +402,7 @@ class Window(FramedWindow):
             self.header.filename.setText(self.path.name)
             self.header.filename.setToolTip(str(self.path))
             self.header.fileinfo.set_details((result.width, result.height), result.fps,
-                                             timecode(result.duration), f"{result.size_mb:,.2f} MB")
+                                             timecode(result.duration), display_size(result.size_mb))
             self.header.fileinfo.show()
         self.busy(None)
         if self.path:
@@ -416,7 +416,7 @@ class Window(FramedWindow):
             self.use_preview(True)
         elif task == "Exporting":
             self.output_path = result
-            size = result.stat().st_size / 1048576
+            size = result.stat().st_size / BYTES_PER_MB
             delta = (size / self.editor.source.size_mb - 1) * 100
             self.message(f"Saved {result.name}   ·   {display_size(size)}   ·   {delta:+.1f}%   ·   "
                          f"{time.monotonic() - self.started:.1f} s")

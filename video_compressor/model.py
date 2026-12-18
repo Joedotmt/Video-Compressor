@@ -38,6 +38,7 @@ class AudioTrack:
     kbps: int
     title: str = ""
     language: str = ""
+    sample_rate: int = 48_000
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class Source:
     size_mb: float
     audio_tracks: tuple[AudioTrack, ...]
     codec: str
+    video_bps: int = 0
 
     @property
     def frames(self):

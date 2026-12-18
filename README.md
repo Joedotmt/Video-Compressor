@@ -36,9 +36,9 @@ Drag across any waveform to scrub through a marked segment without moving it, an
 
 Use **Crop** to choose the area to keep and **Scale** to set the output width and height. The sidebar controls target size, frame rate and audio. Press Enter or click the background to commit an expression. Expand **Advanced options** to choose the codec, encoding preset, tune and playback speed.
 
-**Target size** starts in **Auto** for each video. The app estimates a video bitrate from the source and scales it with the output pixel count and frame rate, with an 8 kbps minimum. Halving both dimensions gives roughly a quarter of the video bitrate. Trimming and playback speed change the output duration. Audio has its own bitrate and can account for most of a small export. The header beside **Export…** shows the estimated total as you edit.
+**Target size** starts in **Auto** for each video. The app uses the source video stream's bitrate when available and scales it with the output pixel count and frame rate, with an 8 kbps minimum. Halving both dimensions gives roughly a quarter of the video bitrate. The estimate includes the selected audio tracks and room for MP4 headers and indexes. The header beside **Export…** shows the estimated total as you edit.
 
-Enter a size in MB to keep a fixed target as you resize. Select **Auto** to follow your edits again. Actual file sizes vary with the footage, encoder and MP4 overhead.
+Enter a size in MB to keep a fixed target as you resize. The app uses decimal units (1 MB = 1,000,000 bytes and 1 KB = 1,000 bytes). Select **Auto** to follow your edits again. Exports use a single encoding pass, so a short clip can exceed its target and a mostly static scene or crop can come out considerably smaller.
 
 **Space** toggles playback. **,** and **.** step by frame. Use **+**, **−** and **\\** to zoom or fit the timeline. **Create preview** generates a temporary, lower-resolution copy with frequent keyframes for easier seeking. Preview volume and mute do not affect exported audio. Exports always use the original file.
 

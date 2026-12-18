@@ -25,6 +25,7 @@ from video_compressor.devices import Device, RenderDevices
 from video_compressor.encoder import command, ffmpeg
 from video_compressor.model import AudioTrack, Crop, Cuts, Segment, Source
 from video_compressor.preferences import Preferences
+from video_compressor.settings import display_size
 from video_compressor.shortcuts import Bindings, DEFAULT_TEXT
 from video_compressor.timeline import Timeline
 from video_compressor.widgets import apply_theme
@@ -555,6 +556,23 @@ class DesktopTests(QtTests):
         self.wait(lambda: w.task is None)
         self.assertTrue(s.auto_target.isChecked())
         self.assertEqual(s.audio_size.text(), "—")
+
+    def test_decimal_units_from_source_to_export(self):
+        w, s = self.w, self.w.settings
+        self.assertEqual(display_size(.5), "500.0 KB")
+        self.assertEqual(display_size(1), "1.00 MB")
+        self.assertEqual(self.e.source.size_mb, self.source.stat().st_size / 1_000_000)
+        self.assertIn(f"{self.source.stat().st_size / 1000:.1f} KB", w.header.fileinfo.text())
+        s.audio_kbps.setText("128")
+        s.target.setText("0.1")
+        job = w.validate()
+        self.assertIn("100.0 KB", w.header.outputinfo.text())
+        self.assertEqual(s.audio_size.text(), "64.0 KB")
+        path = self.folder / "decimal.mp4"
+        w.render(path, command(job, self.source), job.duration)
+        self.wait(lambda: not w.task)
+        self.assertEqual(w.output_path, path, w.logs.toPlainText())
+        self.assertIn(f"{path.stat().st_size / 1000:.1f} KB", w.status.text())
 
     def test_tiny_auto_export_keeps_audio_separate(self):
         s = self.w.settings

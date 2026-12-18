@@ -9,8 +9,8 @@ import re
 
 from .model import AudioTrack, Source, nearest
 
-BITS_PER_MB = 8 * 1024 * 1024
-VIDEO_SHARE = .97  # Leave room for MP4 overhead after budgeting for audio.
+BYTES_PER_MB = 1_000_000
+BITS_PER_MB = 8 * BYTES_PER_MB
 MIN_AUTO_VIDEO_BPS = 8_000
 
 PRESETS = {"Very fast": "ultrafast", "Fast": "fast", "Balanced": "medium", "Slow": "slow"}
@@ -54,6 +54,16 @@ def number(text, name, low, high):
     return value
 
 
+def positive_int(value):
+    return int(value) if str(value).isdecimal() else 0
+
+
+def stream_bps(stream):
+    # Matroska files may report a rate only in the track statistics.
+    tags = stream.get("tags", {})
+    return positive_int(stream.get("bit_rate")) or positive_int(tags.get("BPS")) or positive_int(tags.get("BPS-eng"))
+
+
 def metadata(data, size):
     streams = data.get("streams", [])
     video = next((s for s in streams if s["codec_type"] == "video"
@@ -65,11 +75,10 @@ def metadata(data, size):
         tags = stream.get("tags", {})
         title = tags.get("title") or tags.get("handler_name", "")
         language = tags.get("language", "")
-        # Matroska files may report a rate only in the track statistics.
-        rate = str(stream.get("bit_rate") or tags.get("BPS", ""))
-        kbps = nearest(int(rate) / 1000) if rate.isdecimal() else 0
+        kbps = nearest(stream_bps(stream) / 1000)
+        sample_rate = positive_int(stream.get("sample_rate")) or 48_000
         tracks.append(AudioTrack(len(tracks), kbps or 128, "" if title == "SoundHandler" else title,
-                                 "" if language == "und" else language))
+                                 "" if language == "und" else language, sample_rate))
     duration = float(data.get("format", {}).get("duration") or video.get("duration") or 0)
     w, h = video.get("width", 0), video.get("height", 0)
     if not math.isfinite(duration) or duration <= 0 or min(w, h) < 2:
@@ -87,7 +96,8 @@ def metadata(data, size):
                 break
         except (ValueError, ArithmeticError):
             continue
-    return Source(w, h, fps, duration, size / 1048576, tuple(tracks), video.get("codec_name", ""))
+    return Source(w, h, fps, duration, size / BYTES_PER_MB, tuple(tracks),
+                  video.get("codec_name", ""), stream_bps(video))
 
 
 @dataclass(frozen=True)
@@ -111,21 +121,43 @@ class Job:
         return len(self.audio_tracks) * self.track_bps
 
 
-def video_budget(source, size, fps, duration, audio_bps, target):
+def mp4_overhead(duration, fps, tracks):
+    """Approximate MP4 headers and sample tables in bytes, excluding media data."""
+    frames = max(1, nearest(duration * fps))
+    # Measured with FFmpeg's non-fragmented MP4 muxer. Each frame has a
+    # size entry and may have a composition offset for reordered video.
+    overhead = 850 + 10 * frames
+    audio_packets = 0
+    for track in tracks:
+        packets = math.ceil(duration * track.sample_rate / 1024) + 1  # AAC priming
+        audio_packets += packets
+        overhead += 650 + 8 * packets
+    # Interleaved video chunks have offsets. A single AAC stream also
+    # needs a chunk map for varying numbers of packets per video frame.
+    overhead += min(frames, audio_packets) * (12 if len(tracks) == 1 else 4)
+    return overhead
+
+
+def video_budget(source, size, fps, duration, tracks, track_bps, target):
     """Auto keeps the source's approximate bits per pixel per frame."""
+    other_bits = len(tracks) * track_bps * duration + 8 * mp4_overhead(duration, fps, tracks)
+    # Only complete frames are written by the fps filter. Audio retains the
+    # selected duration even if the last video frame rounds up or down.
+    video_seconds = max(1, nearest(duration * fps)) / fps
     if target is None:
-        # Scale the video portion only. Trimming and playback speed change
-        # the file size through duration, without inflating the video rate.
-        source_audio = sum(track.kbps for track in source.audio_tracks) * 1000
-        source_bps = source.size_mb * BITS_PER_MB / source.duration - source_audio
+        source_bps = source.video_bps
+        if not source_bps:
+            # Fall back to the file size only when the stream rate is missing.
+            source_audio = sum(track.kbps for track in source.audio_tracks) * 1000
+            overhead = mp4_overhead(source.duration, source.fps, source.audio_tracks)
+            source_bps = (source.size_mb * BITS_PER_MB - 8 * overhead) / source.duration - source_audio
         w, h = size
         ratio = (w * h * fps) / (source.width * source.height * source.fps)
-        # A purely proportional rate can drop below one bit/s for tiny crops.
-        video_bps = max(MIN_AUTO_VIDEO_BPS, math.floor(source_bps * ratio * VIDEO_SHARE))
-        target_mb = (video_bps / VIDEO_SHARE + audio_bps) * duration / BITS_PER_MB
+        video_bps = max(MIN_AUTO_VIDEO_BPS, math.floor(source_bps * ratio))
+        target_mb = (video_bps * video_seconds + other_bits) / BITS_PER_MB
     else:
         target_mb = number(target, "Target size", .000001, 1000000)
-        video_bps = math.floor((target_mb * BITS_PER_MB / duration - audio_bps) * VIDEO_SHARE)
+        video_bps = math.floor((target_mb * BITS_PER_MB - other_bits) / video_seconds)
         if video_bps < 1:
             raise ValueError("Target too small. Increase the size or reduce the audio bitrate.")
     return video_bps, target_mb
@@ -146,7 +178,7 @@ def plan(geometry, cuts, *, target, fps, speed, audio_kbps, codec, preset, tune,
     track_bps = nearest(number(audio_kbps, "Audio bitrate", 1, 10000) * 1000) if tracks else 0
     ranges = [(source.seconds(a), source.seconds(b)) for a, b in cuts.kept()]
     duration = sum(b - a for a, b in ranges) / speed
-    bitrate, target_mb = video_budget(source, (w, h), fps, duration, len(tracks) * track_bps, target)
+    bitrate, target_mb = video_budget(source, (w, h), fps, duration, tracks, track_bps, target)
     filters = []
     if (crop.w, crop.h) != (source.width, source.height):
         filters.append(f"crop={crop.w}:{crop.h}:{crop.x}:{crop.y}:exact=1")
@@ -229,6 +261,14 @@ def command(job, path, device=None):
             if job.tune:
                 args += ["-tune", job.tune]
     args += ["-b:v", str(job.video_bps)]
+    # On very short clips the initial keyframe can dominate the average.
+    # Use a one-second x264 buffer and a shorter VA-API buffer with peak
+    # headroom for variable bitrate. Leave very low bitrates unconstrained.
+    if job.codec == "libx264" and job.duration <= 2 and job.video_bps >= 100_000:
+        if not device:
+            args += ["-maxrate:v", str(job.video_bps), "-bufsize:v", str(job.video_bps)]
+        elif device.backend == "vaapi":
+            args += ["-maxrate:v", str(round(job.video_bps * 1.05)), "-bufsize:v", str(job.video_bps // 4)]
     if job.codec == "libx265":
         args += ["-tag:v", "hvc1"]
     args += ["-c:a", "aac", "-b:a", str(job.track_bps)] if tracks else ["-an"]
