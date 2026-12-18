@@ -1,7 +1,7 @@
 """Shared Qt window frame with an integrated workspace header."""
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QRegion
-from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                                QMainWindow, QSizePolicy, QVBoxLayout, QWidget)
 
 from .widgets import button
@@ -43,7 +43,7 @@ def window_icon(action):
 
 
 class HeaderBar(QFrame):
-    def __init__(self, window, tabs, choose, export, cancel):
+    def __init__(self, window, choose, sidebar_toggle, export, cancel):
         super().__init__(window, objectName="header")
         self.press = None
         self.drag_offset = None
@@ -65,7 +65,8 @@ class HeaderBar(QFrame):
         right = QHBoxLayout()
         right.setContentsMargins(0, 4, 0, 4)
         right.setSpacing(4)
-        right.addStretch()
+        right.addWidget(sidebar_toggle)
+        right.addSpacing(4)
         right.addWidget(export)
         right.addWidget(cancel)
         self.divider = QFrame(objectName="divider")
@@ -80,15 +81,11 @@ class HeaderBar(QFrame):
             right.addWidget(control)
         window.installEventFilter(self)
 
-        grid = QGridLayout(self)
-        grid.setContentsMargins(10, 0, 8, 0)
-        grid.setRowStretch(0, 1)
-        grid.setHorizontalSpacing(12)
-        grid.addLayout(left, 0, 0)
-        grid.addWidget(tabs, 0, 1, Qt.AlignBottom)
-        grid.addLayout(right, 0, 2)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(2, 1)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 0, 8, 0)
+        layout.setSpacing(12)
+        layout.addLayout(left, 1)
+        layout.addLayout(right)
 
     @staticmethod
     def control(action, callback):

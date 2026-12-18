@@ -15,7 +15,8 @@ from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import (QDesktopServices, QDragEnterEvent, QDragLeaveEvent,
                            QDropEvent, QPainter, QPixmap)
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPlainTextEdit, QPushButton
+from PySide6.QtWidgets import (QApplication, QFileDialog, QLabel, QLineEdit, QPlainTextEdit,
+                               QPushButton, QTabBar)
 
 from video_compressor.__main__ import configure_file_picker
 from video_compressor.devices import Device, RenderDevices
@@ -76,7 +77,7 @@ class HeaderTests(QtTests):
         self.addCleanup(window.close)
         window.show()
         QTest.qWait(20)
-        self.assertFalse(window.tabs.isVisible())
+        self.assertFalse(window.sidebar_toggle.isVisible())
         self.assertFalse(window.export_button.isVisible())
         self.assertFalse(window.header.divider.isVisible())
         self.assertTrue(window.open_button.isVisible())
@@ -90,7 +91,7 @@ class HeaderTests(QtTests):
             self.assertEqual(choose.call_count, 3)
         window.busy("Reading video")
         window.finished(None, "Unreadable file")
-        self.assertFalse(window.tabs.isVisible())
+        self.assertFalse(window.sidebar_toggle.isVisible())
         self.assertFalse(window.export_button.isVisible())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop integration")
@@ -130,7 +131,7 @@ class HeaderTests(QtTests):
         self.assertEqual(header.filename.text(), "")
         self.assertNotIn("Video Compressor", window.windowTitle())
         self.assertEqual(header.y(), 0)
-        for widget in [window.tabs, window.open_button, window.export_button]:
+        for widget in [window.sidebar_toggle, window.open_button, window.export_button]:
             self.assertTrue(header.isAncestorOf(widget))
         handle = window.windowHandle()
         with patch.object(handle, "startSystemMove") as move:
@@ -220,7 +221,6 @@ class DesktopTests(QtTests):
         self.w = Window(self.config)
         self.w.resize(1150, 795)
         self.w.show()
-        self.w.tabs.setCurrentIndex(1)
         self.w.open_file(self.source)
         self.wait(lambda: self.w.task is None)
         self.e = self.w.editor
@@ -281,7 +281,7 @@ class DesktopTests(QtTests):
 
     def test_window_wide_drop_feedback_and_replacement(self):
         w = self.w
-        self.assertTrue(w.tabs.isVisible())
+        self.assertTrue(w.sidebar.isVisible())
         self.assertTrue(w.export_button.isVisible())
         mime = QMimeData()
         header = QPointF(36, 25)
@@ -303,7 +303,6 @@ class DesktopTests(QtTests):
         self.app.sendEvent(w, QDragLeaveEvent())
         self.assertFalse(w.drop_overlay.isVisible())
         self.assertEqual(w.path, self.source)
-        w.tabs.setCurrentIndex(0)
         target = w.settings.target
         self.assertFalse(target.acceptDrops())
         pos = QPointF(target.mapTo(w, target.rect().center()))
@@ -332,7 +331,7 @@ class DesktopTests(QtTests):
         self.assertEqual(e.model.size, (80, 60))
         self.assertTrue(e.scale_result.isVisible())
         self.assertIn("80 × 60", e.scale_result.text())
-        self.assertEqual(self.w.settings.width_input.text(), "80")
+        self.assertEqual(self.w.validate().size[0], 80)
         QTest.keyClick(width, Qt.Key_Return)
         self.assertEqual(width.text(), "80")
         self.assertFalse(e.scale_result.isVisible())
@@ -345,8 +344,55 @@ class DesktopTests(QtTests):
         self.assertIsNone(self.w.validate())
         self.assertEqual(height.text(), "3*20/0")
 
+    def test_single_workspace_and_sidebar(self):
+        w, e, s = self.w, self.e, self.w.settings
+        self.assertIsNone(w.findChild(QTabBar))
+        self.assertTrue(e.canvas.isVisible() and s.target.isVisible())
+        self.assertTrue(e.isAncestorOf(s))
+        self.assertEqual(e.timeline.width(), e.width())
+        self.assertEqual(set(s.findChildren(QLineEdit)), {s.fps, s.target, s.speed, s.audio_kbps})
+        self.assertFalse(any("Numeric fields accept" in label.text() or "Crop 160" in label.text()
+                             for label in w.findChildren(QLabel)))
+        e.resize_output(80, 60)
+        s.fps.setText("15")
+        s.reset_fps()
+        self.assertEqual(w.validate().size, (80, 60))
+        self.assertEqual(w.validate().fps, e.source.fps)
+        s.target.setText("1.5")
+        e.seek(15)
+        e.mark(True)
+        before = w.validate()
+        canvas_width = e.canvas.width()
+        w.sidebar_toggle.click()
+        self.app.processEvents()
+        self.assertFalse(s.isVisible())
+        self.assertGreater(e.canvas.width(), canvas_width)
+        self.assertEqual(w.validate(), before)
+        w.sidebar_toggle.click()
+        self.app.processEvents()
+        self.assertTrue(s.isVisible())
+        self.assertEqual(w.validate(), before)
+
+    def test_small_window_keeps_controls_accessible(self):
+        w, e, s = self.w, self.e, self.w.settings
+        w.resize(800, 600)
+        s.advanced.click()
+        QTest.qWait(20)
+        self.assertTrue(e.canvas.rect().contains(e.crop_strip.geometry()))
+        self.assertEqual(w.sidebar.horizontalScrollBar().maximum(), 0)
+        self.assertGreater(w.sidebar.verticalScrollBar().maximum(), 0)
+        viewport = w.sidebar.viewport()
+        self.assertTrue(viewport.rect().contains(s.speed.mapTo(viewport, s.speed.rect().center())))
+        e.tool("Scale")
+        width = e.scale_fields[0]
+        width.setFocus()
+        width.selectAll()
+        QTest.keyClicks(width, "160/2")
+        self.assertTrue(e.canvas.rect().contains(e.scale_strip.geometry()))
+        self.assertTrue(e.scale_result.isVisible())
+        self.assertEqual(e.timeline.width(), e.width())
+
     def test_compression_background_commits_and_advanced_disclosure(self):
-        self.w.tabs.setCurrentIndex(0)
         s = self.w.settings
         self.assertFalse(s.codec.isVisible())
         self.assertTrue(s.advanced.isVisible())
@@ -354,8 +400,8 @@ class DesktopTests(QtTests):
         QTest.mouseClick(s.advanced, Qt.LeftButton)
         self.assertTrue(s.codec.isVisible())
         self.assertEqual(s.advanced.arrowType(), Qt.DownArrow)
-        for field, formula, result in [(s.target, "1+2", "3"), (s.width_input, "160/2", "80"),
-                                       (s.height_input, "60*2", "120"), (s.audio_kbps, "32*4", "128"),
+        self.e.resize_output(80, 120)
+        for field, formula, result in [(s.target, "1+2", "3"), (s.audio_kbps, "32*4", "128"),
                                        (s.fps, "100/4", "25"), (s.speed, "1+1", "2")]:
             field.setFocus()
             field.selectAll()
@@ -368,11 +414,11 @@ class DesktopTests(QtTests):
         self.assertFalse(s.speed.isVisible())
         job = self.w.validate()
         self.assertEqual((job.size, job.speed, job.codec), ((80, 120), 2, "libx265"))
-        s.width_input.setFocus()
-        s.width_input.selectAll()
-        QTest.keyClicks(s.width_input, "160/0")
-        QTest.mouseClick(s.output, Qt.LeftButton)
-        self.assertEqual(s.width_input.text(), "160/0")
+        s.fps.setFocus()
+        s.fps.selectAll()
+        QTest.keyClicks(s.fps, "160/0")
+        QTest.mouseClick(s.bitrate, Qt.LeftButton)
+        self.assertEqual(s.fps.text(), "160/0")
         self.assertIsNone(self.w.validate())
 
     def test_auto_size_follows_edits_until_size_is_entered(self):
@@ -383,7 +429,6 @@ class DesktopTests(QtTests):
         self.wait(lambda: s.bitrate.text() != original_rate)
         self.assertLess(float(s.target.text()), original_size)
         self.assertIn("KB", w.status.text())
-        w.tabs.setCurrentIndex(0)
         s.target.setFocus()
         s.target.selectAll()
         QTest.keyClicks(s.target, "1/2")
@@ -394,7 +439,7 @@ class DesktopTests(QtTests):
         e.resize_output(40, 30)
         self.assertEqual(w.validate().video_bps, fixed.video_bps)
         self.assertEqual(s.target.text(), "0.5")
-        self.assertIn("Fixed size target", s.summary.text())
+        self.assertFalse(s.auto_target.isChecked())
         s.auto_target.click()
         self.wait(lambda: float(s.target.text()) < original_size)
         self.assertTrue(s.auto_target.isChecked())
@@ -575,7 +620,7 @@ class DesktopTests(QtTests):
         e.crop_fields[2].setText("160/2")
         QTest.keyClick(e.crop_fields[2], Qt.Key_Return)
         self.assertEqual(e.model.crop.w, 80)
-        self.assertEqual(self.w.settings.width_input.text(), "80")
+        self.assertEqual(self.w.validate().size[0], 80)
         e.tool("Scale")
         before = e.canvas.crop_rect()
         origin = before.bottomRight().toPoint()
@@ -585,9 +630,8 @@ class DesktopTests(QtTests):
         QTest.mouseRelease(e.canvas, Qt.LeftButton, pos=dest)
         self.assertGreater(e.model.size[0], 80)
         self.assertEqual(e.canvas.crop_rect().topLeft(), before.topLeft())
-        self.w.tabs.setCurrentIndex(0)
-        self.w.settings.width_input.setText("40")
-        self.w.settings.width_input.editingFinished.emit()
+        e.scale_fields[0].setText("40")
+        e.scale_fields[0].editingFinished.emit()
         self.assertEqual(e.model.size[0], 40)
 
     def dialog(self, path=None):

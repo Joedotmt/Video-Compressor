@@ -2,7 +2,7 @@
 from PySide6.QtCore import QEvent, QTimer, QUrl, Qt, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
-                               QLabel, QLineEdit, QSlider, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QSlider, QVBoxLayout, QWidget)
 
 from .encoder import expression, number
 from .model import Crop, Cuts, Geometry, clamp, parse_time, timecode
@@ -14,7 +14,6 @@ from .widgets import button, field, flexible_label, row, transport_icon
 
 class Editor(QWidget):
     changed = Signal()
-    size_changed = Signal()
     notice = Signal(str)
     make_preview = Signal()
 
@@ -40,9 +39,13 @@ class Editor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.tools())
+        self.preview_row = QHBoxLayout()
+        preview = QVBoxLayout()
+        preview.addWidget(self.tools())
         self.build_strip()
-        layout.addWidget(self.canvas, 1)
+        preview.addWidget(self.canvas, 1)
+        self.preview_row.addLayout(preview, 1)
+        layout.addLayout(self.preview_row, 1)
         layout.addWidget(self.transport())
         layout.addWidget(self.timeline)
         self.build_trim(layout)
@@ -62,9 +65,7 @@ class Editor(QWidget):
         self.zoom = field("Preview zoom percent", 72)
         self.zoom.editingFinished.connect(self.zoom_input)
         self.canvas.zoomed.connect(lambda factor: self.zoom.setText(f"{factor * 100:.2f}".rstrip("0").rstrip(".")))
-        self.mode_info = flexible_label()
-        self.mode_info.setObjectName("muted")
-        return row(*self.tools_by_name.values(), self.mode_info,
+        return row(*self.tools_by_name.values(), None,
                    button("−", lambda: self.canvas.zoom(self.canvas.scale / 1.25), "Zoom out"),
                    self.zoom, "%", button("+", lambda: self.canvas.zoom(self.canvas.scale * 1.25), "Zoom in"),
                    button("Fit", self.canvas.fit, binding="fit_preview"))
@@ -96,9 +97,12 @@ class Editor(QWidget):
                               button("Reset", self.reset_crop), name="strip", margin=4)
         self.scale_strip = row("W", self.scale_fields[0], "H", self.scale_fields[1], self.scale_result,
                                self.lock, button("Reset", self.reset_scale), name="strip", margin=4)
+        for widget in self.crop_fields + self.scale_fields:
+            widget.setMinimumWidth(46)
         for strip in [self.crop_strip, self.scale_strip]:
             strip.setParent(self.canvas)
             strip.hide()
+        self.canvas.setMinimumWidth(self.crop_strip.minimumSizeHint().width() + 12)
         self.canvas.selection.connect(self.show_strip)
 
     def show_strip(self, selected):
@@ -143,6 +147,7 @@ class Editor(QWidget):
         self.label = QLabel()
         self.boundaries = [field(f"Selected segment {k}", 115) for k in ("In", "Out")]
         for i, widget in enumerate(self.boundaries):
+            widget.setMinimumWidth(104)
             widget.editingFinished.connect(lambda index=i: self.boundary_input(index))
         self.length = QLabel()
         self.inspector = row(self.label, "In", self.boundaries[0], "Out", self.boundaries[1], self.length,
@@ -327,9 +332,7 @@ class Editor(QWidget):
         else:
             self.scale_result.setText(f"= {w} × {h} px")
             self.scale_result.show()
-        self.mode_info.setText(f"  Output   {w} × {h}")
         self.canvas.refresh()
-        self.size_changed.emit()
         self.changed.emit()
 
     def crop_input(self, i):

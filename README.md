@@ -25,12 +25,12 @@ The app uses the FFmpeg binary supplied by `imageio-ffmpeg` on supported platfor
 
 ## Editing and saving
 
-1. Drop a local video anywhere in the window, click the dotted area or press **Ctrl+O**. The tabs and **Export** appear once the video loads. Switch between **Compression** and **Trim & Crop** without losing edits.
+1. Drop a local video anywhere in the window, click the dotted area or press **Ctrl+O**. The preview, timeline and compression sidebar appear together. The sidebar button beside **Export** gives the preview more room when you need it.
 2. Press **I** and **O** to mark ranges, including while dragging the playhead. A leading Out starts at zero and a final In continues to the end. Repeating the same kind of mark moves that boundary. An opposite mark separates ranges. **B** splits at the playhead. Click a segment to select it, drag it to move it, or type exact In and Out times. **Keep** exports the marked ranges and **Remove** exports their complement.
 3. **V** crops, **S** scales, **H** pans and **Z** fits the preview. Hold Shift to scale proportionally. Scale previews expressions like `1920/2` as you type. Viewing zoom is independent of the output dimensions. Times accept seconds or `HH:MM:SS.mmm`. Frame snapping uses the source's nominal frame rate, so frame stepping is approximate on variable-frame-rate footage.
 4. Choose **Export…** or press **Ctrl+E** and select an MP4 destination. Encoding starts after the save dialog. It uses a temporary file in that folder and replaces the destination only on success. The source cannot be the destination. Target sizes are approximate.
 
-On the **Compression** tab, press Enter or click the background to commit an expression. Expand **Advanced options** to choose the codec, encoding preset, tune and playback speed.
+Use **Crop** to choose the area to keep and **Scale** to set the output width and height. The sidebar controls target size, frame rate and audio. Press Enter or click the background to commit an expression. Expand **Advanced options** to choose the codec, encoding preset, tune and playback speed.
 
 **Target size** starts in **Auto** for each video. The app estimates a video bitrate from the source and scales it with the output pixel count and frame rate, with an 8 kbps minimum. Halving both dimensions gives roughly a quarter of the video bitrate. Trimming and playback speed change the output duration. Audio has its own bitrate and can account for most of a small export. The footer shows the estimated total as you edit.
 

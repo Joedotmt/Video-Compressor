@@ -77,7 +77,8 @@ class Canvas(QWidget):
     def refresh(self):
         if self.model and self.strip:
             rect = self.crop_rect()
-            self.strip.adjustSize()
+            hint = self.strip.sizeHint()
+            self.strip.resize(min(hint.width(), self.width() - 12), hint.height())
             self.strip.move(int(clamp(rect.left(), 6, max(6, self.width() - self.strip.width() - 6))),
                             int(clamp(rect.top() - self.strip.height() - 10, 4,
                                       self.height() - self.strip.height() - 4)))

@@ -8,7 +8,7 @@ from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPixmap, QShortcut
 from PySide6.QtSvg import QSvgRenderer, QtSvg
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QLabel,
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
-                               QTabBar, QVBoxLayout, QWidget)
+                               QScrollArea, QVBoxLayout, QWidget)
 
 from .devices import CODECS, RenderDevices
 from .editor import Editor
@@ -19,7 +19,7 @@ from .preferences import Preferences
 from .process import MediaProcess
 from .settings import Settings, display_size
 from .shortcuts import Bindings, read_shortcuts
-from .widgets import button, flexible_label, row
+from .widgets import button, flexible_label, row, transport_icon
 
 TITLE = "Video Compressor"
 ICON = Path(__file__).resolve().parents[1] / "data/icons/io.github.Joedotmt.JoemtVideoCompressor.svg"
@@ -118,30 +118,38 @@ class Window(FramedWindow):
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.tabs = QTabBar()
-        self.tabs.addTab("Compression")
-        self.tabs.addTab("Trim && Crop")
-        self.tabs.setDrawBase(False)
-        self.tabs.setExpanding(False)
+        self.sidebar_toggle = QPushButton()
+        self.sidebar_toggle.setAccessibleName("Compression sidebar")
+        self.sidebar_toggle.setToolTip("Show or hide compression settings")
+        self.sidebar_toggle.setIcon(transport_icon("M2 3h20v18H2z M4 5v14h10V5z"))
+        self.sidebar_toggle.setCheckable(True)
+        self.sidebar_toggle.setChecked(True)
         self.open_button = button("Choose Video…", self.choose, binding="open")
         self.export_button = button("Export…", self.export, binding="export")
         self.export_button.setObjectName("primary")
         self.export_button.setEnabled(False)
         self.cancel = button("Cancel", lambda: self.runner.cancel())
         self.cancel.hide()
-        self.header = HeaderBar(self, self.tabs, self.open_button, self.export_button, self.cancel)
+        self.header = HeaderBar(self, self.open_button, self.sidebar_toggle, self.export_button, self.cancel)
         layout.addWidget(self.header)
         self.pages = QStackedWidget()
         self.editor = Editor()
         self.settings = Settings(self.editor)
-        self.pages.addWidget(self.settings)
-        self.pages.addWidget(self.editor)
+        self.sidebar = QScrollArea(objectName="sidebar")
+        self.sidebar.setWidgetResizable(True)
+        self.sidebar.setFrameShape(QFrame.NoFrame)
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sidebar.setWidget(self.settings)
+        scrollbar_width = self.sidebar.verticalScrollBar().sizeHint().width()
+        self.sidebar.setFixedWidth(self.settings.preferred_width() + scrollbar_width)
+        self.settings.advanced.toggled.connect(self.reveal_advanced, Qt.QueuedConnection)
+        self.editor.preview_row.addWidget(self.sidebar)
+        self.sidebar_toggle.toggled.connect(self.sidebar.setVisible)
         empty = QWidget()
         self.drop_zone = DropZone(self.choose, self.windowIcon())
         QVBoxLayout(empty).addWidget(self.drop_zone, alignment=Qt.AlignCenter)
         self.pages.addWidget(empty)
-        self.pages.setCurrentIndex(2)
-        self.tabs.currentChanged.connect(self.select_tab)
+        self.pages.addWidget(self.editor)
         layout.addWidget(self.pages, 1)
         self.status = flexible_label()
         self.status.setText("Ready")
@@ -155,7 +163,6 @@ class Window(FramedWindow):
                              button("Settings", self.show_settings, binding="settings"), name="footer"))
         self.busy(None)
         self.editor.changed.connect(self.dirty)
-        self.editor.size_changed.connect(self.settings.sync_size)
         self.editor.notice.connect(self.message)
         self.editor.make_preview.connect(self.make_preview)
         self.settings.changed.connect(self.dirty)
@@ -184,13 +191,9 @@ class Window(FramedWindow):
         self.status.setToolTip(text)
         self.status.setStyleSheet("color:#ffab91" if error else "color:#bbb")
 
-    def select_tab(self, index):
-        if self.path:
-            self.pages.setCurrentIndex(index)
-            if index == 0:
-                self.editor.player.pause()
-            else:
-                self.editor.timeline.setFocus()
+    def reveal_advanced(self, expanded):
+        if expanded:
+            self.sidebar.ensureWidgetVisible(self.settings.speed, 0, 20)
 
     def dirty(self):
         if self.path and not self.task:
@@ -272,8 +275,8 @@ class Window(FramedWindow):
         self.task = task
         self.pages.setEnabled(not task)
         self.open_button.setEnabled(not task)
-        self.tabs.setVisible(self.path is not None)
-        self.tabs.setEnabled(not task)
+        self.sidebar_toggle.setVisible(self.path is not None)
+        self.sidebar_toggle.setEnabled(not task)
         self.export_button.setVisible(self.path is not None and not task)
         self.header.divider.setVisible(bool(self.path or task))
         self.cancel.setVisible(bool(task))
@@ -383,7 +386,9 @@ class Window(FramedWindow):
             self.header.fileinfo.setToolTip(self.header.fileinfo.text())
             self.header.fileinfo.show()
         self.busy(None)
-        self.select_tab(self.tabs.currentIndex())
+        if self.path:
+            self.pages.setCurrentWidget(self.editor)
+            self.editor.timeline.setFocus()
         self.validate()
         if error:
             self.message(error, error != "Cancelled.")

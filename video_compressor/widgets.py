@@ -93,12 +93,7 @@ def apply_theme(app: QApplication):
                               border-radius:3px; padding:3px; text-align:left;}
         QToolButton#advanced:hover {background:#333;}
         QToolButton#advanced:focus {border-color:#5681ff;}
-        QTabBar::tab {color:#afafaf; background:#222; border:1px solid #111;
-                      border-bottom:0; border-radius:0; padding:4px 12px;}
-        QTabBar::tab:hover {color:#f2f2f2; background:#2c2c2c;}
-        QTabBar::tab:selected {color:#f2f2f2; background:#2c2c2c;
-                               border-top:2px solid #5681ff; padding-top:3px;}
-        QTabBar::tab:disabled {color:#828282;}
+        QScrollArea#sidebar {background:#1b1b1b; border-left:1px solid #111;}
         QPushButton#windowControl {background:transparent; border-color:transparent; padding:0;}
         QPushButton#windowControl:hover {background:#444;}
         QPushButton#windowControl:pressed {background:#323232;}
