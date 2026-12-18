@@ -1,4 +1,4 @@
-"""One set of bindings for the editor, shortcut reference and control labels."""
+"""One set of bindings for the editor, shortcut reference and button tooltips."""
 from PySide6.QtCore import Qt, QSaveFile, QIODevice
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QPushButton

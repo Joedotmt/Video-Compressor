@@ -363,8 +363,6 @@ class Window(FramedWindow):
         self.editor.set_media(self.preview_path if enabled else self.path)
         self.editor.proxy.setText("Show original" if enabled else "Use preview")
         self.editor.proxy.setToolTip("Switch preview quality. Export always uses the source.")
-        self.message("Compatible preview active. Export will use the original file."
-                     if enabled else "Showing the original video.")
 
     def render(self, path, args, duration, preview=False):
         self.busy("Creating preview" if preview else "Exporting")
@@ -447,7 +445,6 @@ class Window(FramedWindow):
         for action, shortcut in self.shortcuts.items():
             shortcut.setKeys(bindings.keys[action])
         bindings.update_buttons(self)
-        self.editor.fit_trim_controls()
 
     def device_changed(self):
         self.settings.set_device(self.devices.current)

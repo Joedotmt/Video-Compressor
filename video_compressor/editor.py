@@ -194,17 +194,10 @@ class Editor(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.fit_trim_controls()
-
-    def fit_trim_controls(self):
         # Reserve room for the selected segment even when the head is in a gap.
         # Otherwise controls jump back and forth during playback.
-        hints = [self.bindings.label(key).replace("  /  ", "/") for key in ("mark_in", "mark_out")]
         room = self.width() - self.trim_bar.minimumWidth()
-        room -= sum(self.fontMetrics().horizontalAdvance(hint) for hint in hints)
         compact = room < 110
-        for btn, title, hint in zip((self.mark_in, self.mark_out), ("Set In", "Set Out"), hints):
-            btn.setText(title if compact or not hint else f"{title} ({hint})")
         for i, action in enumerate(("Keep", "Remove")):
             self.mode.setItemText(i, action if compact else f"{action} marked")
         self.trim_bar.layout().setSpacing(3 if compact else 5)
